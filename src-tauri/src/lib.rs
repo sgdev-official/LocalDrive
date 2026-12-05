@@ -1,0 +1,67 @@
+mod commands;
+mod engine;
+mod error;
+mod mounts;
+mod oauth;
+mod store;
+
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+use tauri::Manager;
+
+pub struct AppState {
+    pub engine: Option<PathBuf>,
+    pub version: Option<String>,
+    pub config: PathBuf,
+    pub store_path: PathBuf,
+    pub store: Mutex<store::Store>,
+    pub oauth: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl AppState {
+    fn new(app: &tauri::AppHandle) -> error::Result<Self> {
+        let data_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| error::AppError::from("Could not find the app data folder."))?;
+        std::fs::create_dir_all(&data_dir)?;
+        let config = engine::ensure_config(&data_dir)?;
+        let store_path = data_dir.join("state.json");
+        let store = store::Store::load(&store_path);
+        let engine = engine::locate();
+        let version = engine.as_deref().and_then(engine::version_of);
+
+        Ok(Self {
+            engine,
+            version,
+            config,
+            store_path,
+            store: Mutex::new(store),
+            oauth: Mutex::new(None),
+        })
+    }
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let state = AppState::new(app.handle()).map_err(|error| error.to_string())?;
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_status,
+            commands::add_google,
+            commands::add_terabox,
+            commands::cancel_oauth,
+            commands::mount_account,
+            commands::unmount,
+            commands::remove_account,
+            commands::open_drive,
+            commands::open_url,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running LocalDrive");
+}
