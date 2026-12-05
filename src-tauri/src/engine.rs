@@ -48,9 +48,12 @@ pub fn locate() -> Option<PathBuf> {
     if let Some(dir) = exe.as_deref().and_then(Path::parent) {
         candidates.push(dir.join("rclone.exe"));
         candidates.push(dir.join("rclone-x86_64-pc-windows-msvc.exe"));
+        candidates.push(dir.join("rclone-x86_64-pc-windows-gnu.exe"));
     }
     candidates.push(PathBuf::from("binaries/rclone-x86_64-pc-windows-msvc.exe"));
+    candidates.push(PathBuf::from("binaries/rclone-x86_64-pc-windows-gnu.exe"));
     candidates.push(PathBuf::from("src-tauri/binaries/rclone-x86_64-pc-windows-msvc.exe"));
+    candidates.push(PathBuf::from("src-tauri/binaries/rclone-x86_64-pc-windows-gnu.exe"));
 
     if let Some(found) = candidates.into_iter().find(|path| path.is_file() && runnable(path)) {
         return Some(found);
