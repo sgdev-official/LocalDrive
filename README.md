@@ -47,6 +47,20 @@ npm run tauri build
 
 The NSIS installer lands in `src-tauri/target/release/bundle/nsis/`.
 
+## Builds and checksums
+
+GitHub Actions builds the Windows installer on every push to `main` and on `v*` tags. Tag builds
+publish a release containing the installer and a `sha256.txt` next to it.
+
+Verify a downloaded installer:
+
+```powershell
+Get-Content .\sha256.txt
+Get-FileHash .\LocalDrive_0.1.0_x64-setup.exe -Algorithm SHA256
+```
+
+The two hashes must match.
+
 ## Using it
 
 ### Google Drive
