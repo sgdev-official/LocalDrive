@@ -73,14 +73,17 @@ fn fallback_label(provider: &str, remote: &str) -> String {
 
 pub fn status_inner(app: &AppHandle) -> Result<Status> {
     let state = app.state::<crate::AppState>();
-    let mut store = lock(&state.store);
 
-    store.mounts.retain(|record| mounts::cleanup(record));
-
+    // Runs a subprocess, so it must not hold the store lock.
     let remotes: Option<BTreeMap<String, String>> = state
         .engine
         .as_ref()
         .and_then(|engine| engine::remote_types(engine, &state.config).ok());
+
+    let mut store = lock(&state.store);
+
+    let before = store.mounts.len() + store.accounts.len();
+    store.mounts.retain(|record| mounts::cleanup(record));
 
     if let Some(remotes) = remotes {
         store
@@ -88,7 +91,9 @@ pub fn status_inner(app: &AppHandle) -> Result<Status> {
             .retain(|account| remotes.get(&account.id) == Some(&account.provider));
     }
 
-    let _ = store.save(&state.store_path);
+    if store.mounts.len() + store.accounts.len() != before {
+        let _ = store.save(&state.store_path);
+    }
 
     let excluded: Vec<String> = store.mounts.iter().map(|record| record.drive.clone()).collect();
     let accounts = store
@@ -395,4 +400,19 @@ pub fn open_drive(drive: String) -> Result<()> {
 #[tauri::command]
 pub fn open_url(url: String) -> Result<()> {
     oauth::open_url(&url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_fall_back_to_the_remote_number() {
+        assert_eq!(clean_label("  ", fallback_label("drive", "gdrive3")), "Google Drive 3");
+        assert_eq!(clean_label("Work", fallback_label("drive", "gdrive1")), "Work");
+        assert_eq!(
+            clean_label("", fallback_label("terabox", "terabox2")),
+            "TeraBox 2"
+        );
+    }
 }

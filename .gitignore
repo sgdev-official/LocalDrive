@@ -6,3 +6,6 @@ src-tauri/binaries/
 *.log
 .DS_Store
 Thumbs.db
+demo.html
+demo/
+ui-preview.png

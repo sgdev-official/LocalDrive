@@ -178,3 +178,26 @@ pub fn authorize(
 pub fn report_error(app: &AppHandle, message: &str) {
     emit(app, "error", None, Some(message.to_string()));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_is_extracted_from_authorize_output() {
+        let output = "noise\nPaste the following into your remote machine --->\n{\n  \"access_token\": \"abc\",\n  \"refresh_token\": \"def\"\n}\n<---End paste\nafter";
+        let token = extract_token(output).expect("token");
+        assert!(token.contains("\"access_token\":\"abc\""));
+        assert!(!token.contains('\n'));
+    }
+
+    #[test]
+    fn urls_are_found_in_log_lines() {
+        let line = "2026/01/01 NOTICE: Please go to the following link: http://127.0.0.1:53682/auth?state=x";
+        assert_eq!(
+            extract_url(line).unwrap(),
+            "http://127.0.0.1:53682/auth?state=x"
+        );
+        assert!(extract_url("no link here").is_none());
+    }
+}

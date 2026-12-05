@@ -233,3 +233,26 @@ pub fn unmount(record: &MountRecord) -> Result<()> {
 pub fn cleanup(record: &MountRecord) -> bool {
     is_alive(record) || drive_path(&record.drive).exists()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_letters_are_validated() {
+        assert_eq!(normalize_drive("x").unwrap(), "X");
+        assert_eq!(normalize_drive(" Z: ").unwrap(), "Z");
+        assert!(normalize_drive("C").is_err());
+        assert!(normalize_drive("AB").is_err());
+        assert!(normalize_drive("").is_err());
+    }
+
+    #[test]
+    fn used_and_system_letters_are_skipped() {
+        let letters = free_letters(&["Z".to_string()]);
+        assert!(!letters.contains(&"Z".to_string()));
+        for reserved in ["A", "B", "C"] {
+            assert!(!letters.contains(&reserved.to_string()));
+        }
+    }
+}

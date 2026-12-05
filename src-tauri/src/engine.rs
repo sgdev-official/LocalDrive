@@ -200,3 +200,15 @@ pub fn friendly_provider_error(stderr: &str, provider: &str) -> String {
     }
     format!("{provider} did not accept this account. Check the details and try again.")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_errors_are_not_echoed() {
+        let message = friendly_provider_error("HTTP 401 cookie=SECRET", "TeraBox");
+        assert!(!message.contains("SECRET"));
+        assert!(message.contains("rejected"));
+    }
+}
