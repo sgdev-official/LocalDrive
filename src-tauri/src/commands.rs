@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -38,6 +38,44 @@ pub struct MountView {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BrowseEntry {
+    name: String,
+    path: String,
+    is_dir: bool,
+    size: i64,
+    modified: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseListing {
+    path: String,
+    entries: Vec<BrowseEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    account_id: String,
+    label: String,
+    provider: String,
+    name: String,
+    path: String,
+    size: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchGroup {
+    account_id: String,
+    label: String,
+    hits: Vec<SearchHit>,
+    error: Option<String>,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Status {
     engine: Option<String>,
     accounts: Vec<AccountView>,
@@ -62,13 +100,128 @@ fn clean_label(label: &str, fallback: String) -> String {
 }
 
 fn fallback_label(provider: &str, remote: &str) -> String {
-    let (prefix, name) = if provider == "drive" {
-        ("gdrive", "Google Drive")
-    } else {
-        ("terabox", "TeraBox")
-    };
+    let prefix = provider_prefix(provider);
     let index = remote.strip_prefix(prefix).unwrap_or("1");
-    format!("{name} {index}")
+    format!("{} {index}", provider_display(provider))
+}
+
+#[derive(Clone, Copy)]
+struct Provider {
+    id: &'static str,
+    kind: &'static str,
+    prefix: &'static str,
+}
+
+const OAUTH_PROVIDERS: &[Provider] = &[
+    Provider {
+        id: "drive",
+        kind: "drive",
+        prefix: "gdrive",
+    },
+    Provider {
+        id: "dropbox",
+        kind: "dropbox",
+        prefix: "dropbox",
+    },
+    Provider {
+        id: "onedrive",
+        kind: "onedrive",
+        prefix: "onedrive",
+    },
+    Provider {
+        id: "box",
+        kind: "box",
+        prefix: "box",
+    },
+    Provider {
+        id: "pcloud",
+        kind: "pcloud",
+        prefix: "pcloud",
+    },
+    Provider {
+        id: "yandex",
+        kind: "yandex",
+        prefix: "yandex",
+    },
+];
+
+fn oauth_provider(id: &str) -> Result<Provider> {
+    OAUTH_PROVIDERS
+        .iter()
+        .copied()
+        .find(|provider| provider.id == id)
+        .ok_or_else(|| AppError::from("That provider is not supported."))
+}
+
+fn provider_display(provider: &str) -> &'static str {
+    match provider {
+        "drive" => "Google Drive",
+        "terabox" => "TeraBox",
+        "mega" => "MEGA",
+        "dropbox" => "Dropbox",
+        "onedrive" => "OneDrive",
+        "box" => "Box",
+        "pcloud" => "pCloud",
+        "yandex" => "Yandex Disk",
+        _ => "Cloud storage",
+    }
+}
+
+fn provider_prefix(provider: &str) -> &str {
+    match provider {
+        "drive" => "gdrive",
+        "terabox" => "terabox",
+        "mega" => "mega",
+        _ => provider,
+    }
+}
+
+/// Remote paths are relative; dots that climb out of the remote are refused.
+fn clean_remote_path(input: &str) -> Result<String> {
+    let path = input.replace('\\', "/");
+    let path = path.trim_matches('/');
+    if path.contains('\0') || path.split('/').any(|part| part == "..") {
+        return Err(AppError::from("That folder path is not valid."));
+    }
+    Ok(path.to_string())
+}
+
+fn remote_arg(id: &str, path: &str) -> String {
+    if path.is_empty() {
+        format!("{id}:")
+    } else {
+        format!("{id}:{path}")
+    }
+}
+
+fn account_of(state: &crate::AppState, id: &str) -> Result<Account> {
+    let store = lock(&state.store);
+    store
+        .accounts
+        .iter()
+        .find(|account| account.id == id)
+        .cloned()
+        .ok_or_else(|| AppError::from("That account no longer exists."))
+}
+
+fn safe_component(input: &str) -> String {
+    let cleaned: String = input
+        .chars()
+        .map(|character| {
+            if character.is_control() || matches!(character, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                character
+            }
+        })
+        .take(120)
+        .collect();
+    let trimmed = cleaned.trim_matches(|character: char| character == ' ' || character == '.');
+    if trimmed.is_empty() {
+        "_".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 pub fn status_inner(app: &AppHandle) -> Result<Status> {
@@ -150,16 +303,17 @@ pub async fn get_status(app: AppHandle) -> Result<Status> {
 }
 
 #[tauri::command]
-pub async fn add_google(app: AppHandle, label: String) -> Result<Status> {
+pub async fn add_oauth(app: AppHandle, provider: String, label: String) -> Result<Status> {
     let worker = app.clone();
-    offload(move || add_google_inner(&worker, label)).await
+    offload(move || add_oauth_inner(&worker, provider, label)).await
 }
 
-fn add_google_inner(app: &AppHandle, label: String) -> Result<Status> {
+fn add_oauth_inner(app: &AppHandle, provider: String, label: String) -> Result<Status> {
+    let provider = oauth_provider(&provider)?;
     let state = app.state::<crate::AppState>();
     let engine_path = require_engine(&state)?;
     let config = state.config.clone();
-    let name = engine::next_name(&engine_path, &config, "gdrive")?;
+    let name = engine::next_name(&engine_path, &config, provider.prefix)?;
 
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
@@ -171,8 +325,14 @@ fn add_google_inner(app: &AppHandle, label: String) -> Result<Status> {
     }
 
     let result = (|| -> Result<()> {
-        let token = oauth::authorize(&engine_path, &config, app, cancel.clone())?;
-        engine::create_remote(&engine_path, &config, &name, "drive", &[("token", token.as_str())])?;
+        let token = oauth::authorize(&engine_path, &config, app, cancel.clone(), provider.kind)?;
+        engine::create_remote(
+            &engine_path,
+            &config,
+            &name,
+            provider.kind,
+            &[("token", token.as_str())],
+        )?;
         Ok(())
     })();
 
@@ -184,12 +344,92 @@ fn add_google_inner(app: &AppHandle, label: String) -> Result<Status> {
         return Err(error);
     }
 
-    let label = clean_label(&label, fallback_label("drive", &name));
+    let label = clean_label(&label, fallback_label(provider.id, &name));
     {
         let mut store = lock(&state.store);
         store.accounts.push(Account {
             id: name,
-            provider: "drive".into(),
+            provider: provider.id.into(),
+            label,
+            created: now(),
+        });
+        store.save(&state.store_path)?;
+    }
+    status_inner(app)
+}
+
+#[tauri::command]
+pub async fn add_mega(
+    app: AppHandle,
+    user: String,
+    pass: String,
+    twofa: String,
+    label: String,
+) -> Result<Status> {
+    let worker = app.clone();
+    offload(move || add_mega_inner(&worker, user, pass, twofa, label)).await
+}
+
+fn add_mega_inner(
+    app: &AppHandle,
+    user: String,
+    pass: String,
+    twofa: String,
+    label: String,
+) -> Result<Status> {
+    let user = user.trim().to_string();
+    if user.is_empty() || !user.contains('@') {
+        return Err(AppError::from("Enter the email address of your MEGA account."));
+    }
+    if pass.is_empty() || pass.len() > 512 {
+        return Err(AppError::from("Enter your MEGA password."));
+    }
+    let twofa = twofa.trim().to_string();
+
+    let state = app.state::<crate::AppState>();
+    let engine_path = require_engine(&state)?;
+    let config = state.config.clone();
+    let name = engine::next_name(&engine_path, &config, "mega")?;
+    let obscured = engine::obscure_password(&engine_path, &config, &pass)?;
+
+    let mut pairs = vec![("user", user.as_str()), ("pass", obscured.as_str())];
+    if !twofa.is_empty() {
+        pairs.push(("2fa", twofa.as_str()));
+    }
+    engine::create_remote(&engine_path, &config, &name, "mega", &pairs)?;
+
+    let check = engine::run(
+        &engine_path,
+        &config,
+        &[
+            "lsf".into(),
+            format!("{name}:"),
+            "--max-depth".into(),
+            "1".into(),
+            "--timeout".into(),
+            "30s".into(),
+        ],
+        Duration::from_secs(50),
+    );
+
+    match check {
+        Ok(output) if output.ok => {}
+        Ok(output) => {
+            let _ = engine::delete_remote(&engine_path, &config, &name);
+            return Err(AppError(engine::friendly_provider_error(&output.stderr, "MEGA")));
+        }
+        Err(error) => {
+            let _ = engine::delete_remote(&engine_path, &config, &name);
+            return Err(error);
+        }
+    }
+
+    let label = clean_label(&label, fallback_label("mega", &name));
+    {
+        let mut store = lock(&state.store);
+        store.accounts.push(Account {
+            id: name,
+            provider: "mega".into(),
             label,
             created: now(),
         });
@@ -335,6 +575,311 @@ pub async fn close_terabox_login(app: AppHandle) -> Result<()> {
         let _ = window.close();
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn clear_terabox_session(app: AppHandle) -> Result<()> {
+    let worker = app.clone();
+    offload(move || clear_terabox_inner(&worker)).await
+}
+
+fn clear_terabox_inner(app: &AppHandle) -> Result<()> {
+    if let Some(window) = app.get_webview_window(LOGIN_LABEL) {
+        let _ = window.close();
+    }
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| AppError::from("Could not reach the LocalDrive window."))?;
+
+    for page in [
+        "https://www.terabox.com/",
+        "https://1024terabox.com/",
+        "https://www.teraboxapp.com/",
+    ] {
+        let Ok(url) = page.parse::<tauri::Url>() else {
+            continue;
+        };
+        let Ok(cookies) = window.cookies_for_url(url) else {
+            continue;
+        };
+        for cookie in cookies {
+            let domain = cookie.domain().unwrap_or("").to_ascii_lowercase();
+            let owned = domain.ends_with("terabox.com")
+                || domain.ends_with("1024tera.com")
+                || domain.ends_with("teraboxapp.com");
+            if owned {
+                let _ = window.delete_cookie(cookie);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_dir(app: AppHandle, id: String, path: String) -> Result<BrowseListing> {
+    let worker = app.clone();
+    offload(move || list_dir_inner(&worker, id, path)).await
+}
+
+fn list_dir_inner(app: &AppHandle, id: String, path: String) -> Result<BrowseListing> {
+    let state = app.state::<crate::AppState>();
+    let engine_path = require_engine(&state)?;
+    let account = account_of(&state, &id)?;
+    let path = clean_remote_path(&path)?;
+
+    let output = engine::run(
+        &engine_path,
+        &state.config,
+        &[
+            "lsjson".into(),
+            remote_arg(&id, &path),
+            "--max-depth".into(),
+            "1".into(),
+            "--no-mimetype".into(),
+            "--timeout".into(),
+            "25s".into(),
+        ],
+        Duration::from_secs(35),
+    )?;
+
+    if !output.ok {
+        return Err(AppError(engine::friendly_provider_error(
+            &output.stderr,
+            provider_display(&account.provider),
+        )));
+    }
+
+    let parsed: serde_json::Value = serde_json::from_str(output.stdout.trim())?;
+    let mut entries = Vec::new();
+    if let Some(items) = parsed.as_array() {
+        for item in items {
+            let Some(name) = item.get("Name").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            entries.push(BrowseEntry {
+                name: name.to_string(),
+                path: item
+                    .get("Path")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or(name)
+                    .to_string(),
+                is_dir: item.get("IsDir").and_then(|value| value.as_bool()).unwrap_or(false),
+                size: item.get("Size").and_then(|value| value.as_i64()).unwrap_or(0),
+                modified: item
+                    .get("ModTime")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            });
+        }
+    }
+
+    entries.sort_by(|left, right| {
+        right
+            .is_dir
+            .cmp(&left.is_dir)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+
+    Ok(BrowseListing { path, entries })
+}
+
+#[tauri::command]
+pub async fn download_file(app: AppHandle, id: String, path: String) -> Result<String> {
+    let worker = app.clone();
+    offload(move || download_file_inner(&worker, id, path)).await
+}
+
+fn download_file_inner(app: &AppHandle, id: String, path: String) -> Result<String> {
+    let state = app.state::<crate::AppState>();
+    let engine_path = require_engine(&state)?;
+    let account = account_of(&state, &id)?;
+    let path = clean_remote_path(&path)?;
+    if path.is_empty() {
+        return Err(AppError::from("Choose a file to download."));
+    }
+
+    let segments: Vec<&str> = path.split('/').collect();
+    let name = segments.last().copied().unwrap_or("");
+    let downloads = app
+        .path()
+        .download_dir()
+        .map_err(|_| AppError::from("Could not find your Downloads folder."))?;
+    let mut folder = downloads.join("LocalDrive").join(safe_component(&account.id));
+    for segment in &segments[..segments.len().saturating_sub(1)] {
+        folder.push(safe_component(segment));
+    }
+    std::fs::create_dir_all(&folder)?;
+    let destination = folder.join(safe_component(name));
+
+    let output = engine::run(
+        &engine_path,
+        &state.config,
+        &[
+            "copyto".into(),
+            remote_arg(&id, &path),
+            destination.to_string_lossy().to_string(),
+            "--timeout".into(),
+            "5m".into(),
+        ],
+        Duration::from_secs(900),
+    )?;
+
+    if !output.ok {
+        return Err(AppError(engine::friendly_provider_error(
+            &output.stderr,
+            provider_display(&account.provider),
+        )));
+    }
+
+    let _ = Command::new("explorer.exe")
+        .arg(&destination)
+        .stdin(std::process::Stdio::null())
+        .spawn();
+
+    Ok(destination.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn search_all(app: AppHandle, query: String) -> Result<Vec<SearchGroup>> {
+    let worker = app.clone();
+    offload(move || search_all_inner(&worker, query)).await
+}
+
+fn search_all_inner(app: &AppHandle, query: String) -> Result<Vec<SearchGroup>> {
+    let query = query.trim().to_string();
+    if query.is_empty() || query.chars().count() > 80 {
+        return Err(AppError::from("Enter a file name to search for."));
+    }
+
+    let state = app.state::<crate::AppState>();
+    let engine_path = require_engine(&state)?;
+    let config = state.config.clone();
+    let accounts = {
+        let store = lock(&state.store);
+        store.accounts.clone()
+    };
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<(usize, SearchGroup)>> = Mutex::new(Vec::new());
+    let workers = accounts.len().min(4);
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(account) = accounts.get(index) else {
+                    break;
+                };
+                let group = search_account(&engine_path, &config, account, &query);
+                results
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push((index, group));
+            });
+        }
+    });
+
+    let mut collected = results
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    collected.sort_by_key(|(index, _)| *index);
+    Ok(collected.into_iter().map(|(_, group)| group).collect())
+}
+
+fn search_account(
+    engine_path: &Path,
+    config: &Path,
+    account: &Account,
+    query: &str,
+) -> SearchGroup {
+    let mut group = SearchGroup {
+        account_id: account.id.clone(),
+        label: account.label.clone(),
+        hits: Vec::new(),
+        error: None,
+        truncated: false,
+    };
+
+    let output = engine::run(
+        engine_path,
+        config,
+        &[
+            "lsjson".into(),
+            format!("{}:", account.id),
+            "--recursive".into(),
+            "--files-only".into(),
+            "--ignore-case".into(),
+            "--include".into(),
+            format!("*{query}*"),
+            "--timeout".into(),
+            "25s".into(),
+        ],
+        Duration::from_secs(40),
+    );
+
+    let output = match output {
+        Ok(output) if output.ok => output,
+        Ok(output) => {
+            group.error = Some(engine::friendly_provider_error(
+                &output.stderr,
+                provider_display(&account.provider),
+            ));
+            return group;
+        }
+        Err(error) => {
+            group.error = Some(error.0);
+            return group;
+        }
+    };
+
+    let parsed: serde_json::Value = match serde_json::from_str(output.stdout.trim()) {
+        Ok(value) => value,
+        Err(_) => {
+            group.error = Some("Could not read the search results.".into());
+            return group;
+        }
+    };
+
+    if let Some(items) = parsed.as_array() {
+        for item in items {
+            if group.hits.len() >= 100 {
+                group.truncated = true;
+                break;
+            }
+            let Some(name) = item.get("Name").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            group.hits.push(SearchHit {
+                account_id: account.id.clone(),
+                label: account.label.clone(),
+                provider: account.provider.clone(),
+                name: name.to_string(),
+                path: item
+                    .get("Path")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or(name)
+                    .to_string(),
+                size: item.get("Size").and_then(|value| value.as_i64()).unwrap_or(0),
+            });
+        }
+    }
+    group
+}
+
+#[tauri::command]
+pub async fn get_logs(app: AppHandle, id: String) -> Result<String> {
+    let worker = app.clone();
+    offload(move || get_logs_inner(&worker, id)).await
+}
+
+fn get_logs_inner(app: &AppHandle, id: String) -> Result<String> {
+    let state = app.state::<crate::AppState>();
+    let account = account_of(&state, &id)?;
+    Ok(mounts::read_log(&state.config, &account.id))
 }
 
 #[tauri::command]
@@ -492,5 +1037,27 @@ mod tests {
             clean_label("", fallback_label("terabox", "terabox2")),
             "TeraBox 2"
         );
+    }
+
+    #[test]
+    fn all_oauth_providers_are_known() {
+        for provider in ["drive", "dropbox", "onedrive", "box", "pcloud", "yandex"] {
+            assert!(oauth_provider(provider).is_ok(), "{provider}");
+        }
+        assert!(oauth_provider("unknown").is_err());
+    }
+
+    #[test]
+    fn remote_paths_cannot_climb_out() {
+        assert_eq!(clean_remote_path("/a/b/").unwrap(), "a/b");
+        assert!(clean_remote_path("../secret").is_err());
+        assert!(clean_remote_path("a/../../b").is_err());
+        assert!(clean_remote_path("a\0b").is_err());
+    }
+
+    #[test]
+    fn download_names_are_safe() {
+        assert_eq!(safe_component("report:final?.txt"), "report_final_.txt");
+        assert_eq!(safe_component("..."), "_");
     }
 }

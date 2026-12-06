@@ -1,17 +1,20 @@
 # LocalDrive
 
-Mount Google Drive accounts and TeraBox as normal Windows drives, from one small desktop app.
+Mount Google Drive, Dropbox, OneDrive, Box, pCloud, Yandex Disk, MEGA and TeraBox as normal
+Windows drives, from one small desktop app.
 
 LocalDrive is a Tauri app: a Rust backend, a React interface, and a bundled [rclone](https://rclone.org/)
 engine. Drives run as detached rclone processes, so they stay mounted after you close the window.
 
-> **Status:** early build, Windows 10/11 x64. Google Drive and TeraBox work through rclone.
-> Jio Cloud is not supported — Jio exposes no public API.
+> **Status:** early build, Windows 10/11 x64. All listed providers are wired through rclone.
 
 ## What it does
 
-- Mounts any number of Google Drive accounts, each on its own drive letter.
-- Mounts TeraBox through the community `rclone-extra` backend.
+- Mounts any number of accounts from eight providers, each on its own drive letter.
+- Browses every account inside the app, with downloads, even when nothing is mounted.
+- Searches file names across every connected account at once — including TeraBox, which has no
+  search API, by scanning it through rclone.
+- Shows a live tail of each account's mount log.
 - Keeps mounts alive after the app window closes; reopen the app to manage them.
 - Tracks mounts by rclone's local control port, so status is real, not guessed.
 - 10 GB VFS cache per mount, stored under `%APPDATA%\com.sgdev.localdrive\cache`.
@@ -56,20 +59,28 @@ Verify a downloaded installer:
 
 ```powershell
 Get-Content .\sha256.txt
-Get-FileHash .\LocalDrive_0.1.1_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\LocalDrive_0.2.0_x64-setup.exe -Algorithm SHA256
 ```
 
 The two hashes must match.
 
 ## Using it
 
-### Google Drive
+### Accounts with browser sign-in
 
-1. **Add storage → Google Drive**, name the account, continue.
+**Google Drive, Dropbox, OneDrive, Box, pCloud and Yandex Disk** all use the same flow:
+
+1. **Add storage → provider**, name the account, continue.
 2. Sign in in the browser that opens. LocalDrive stores only the token rclone returns.
-3. Pick a drive letter and press **Mount**.
+3. Pick a drive letter and press **Mount**, or press **Browse** to use it without mounting.
 
-Repeat for more accounts. Each account gets its own `gdriveN` remote.
+Repeat for more accounts. Each account gets its own remote (`gdrive1`, `dropbox1`, and so on).
+
+### MEGA
+
+MEGA has no browser sign-in for rclone, so **Add storage → MEGA** asks for the account email,
+password and, if enabled, the current 2FA code. rclone stores the password obscured in
+`rclone.conf`; obscured is reversible, not encrypted. Use it only on a PC you trust.
 
 ### TeraBox
 
@@ -77,11 +88,24 @@ Repeat for more accounts. Each account gets its own `gdriveN` remote.
 2. Sign in in the window that opens. That window is LocalDrive's own session — Chrome is not touched.
 3. Come back and press **Connect**. LocalDrive keeps the session cookie and closes the window.
 
+To add another TeraBox account, open the dialog again and use **Clear the saved session first**, then
+sign in with the other account. Existing remotes keep their own saved cookies.
+
 The TeraBox connector is unofficial and can break when TeraBox changes its service. A session that
 works today may be rejected later; connect the account again to refresh it. LocalDrive never asks for
 or stores your TeraBox password.
 
 If the sign-in window cannot be used, the same dialog has a fallback for pasting an `ndus` cookie.
+
+### Browse, search and logs
+
+- **Browse** opens the account's folders inside LocalDrive through rclone. Opening a file downloads it
+  to `Downloads\LocalDrive` and launches it with the default app. No mount is needed.
+- **Search all** in the header looks for a file name in every connected account in parallel. TeraBox
+  and other backends without a search API are scanned directly, with a 40-second budget per account
+  and at most 100 matches per account.
+- The log button on each account shows a live tail of its rclone mount log. Accounts that were never
+  mounted have no log yet.
 
 ### Unmounting
 
@@ -105,10 +129,11 @@ React UI  ──invoke──▶  Rust (Tauri)  ──spawns──▶  rclone mou
 
 - **Memory:** the app's UI is a webview (tens of MB while open). Each mounted drive runs its own
   rclone process (roughly 40–80 MB). Background RAM is not under 1 MB; no rclone-backed mount can be.
-- **Jio Cloud:** no public API, no WebDAV, no rclone backend. It is listed as unavailable rather than
-  faked.
-- **Tokens:** `rclone.conf` is plain text on your disk, protected by your Windows user profile. It is
-  not separately encrypted.
+- **Search:** there is no global search API. LocalDrive lists file names through each backend, four
+  accounts at a time, and stops at about 40 seconds and 100 matches per account. Very large drives may
+  return partial results.
+- **Tokens and passwords:** `rclone.conf` is plain text on your disk, protected by your Windows user
+  profile. It is not separately encrypted. MEGA passwords are obscured by rclone, which is reversible.
 - **Cache:** full VFS cache makes reads and writes reliable, at the cost of disk space. The default
   cap is 10 GB per mount.
 - **TeraBox:** community backend, read/write support varies, and the session can expire. The login

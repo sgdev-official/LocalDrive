@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ExternalLink, Loader2, ShieldCheck } from "lucide-react";
 import { api, describeError, onOAuthProgress } from "../lib/api";
-import type { Status } from "../lib/types";
+import type { OAuthProvider, Status } from "../lib/types";
 import { Modal } from "./Modal";
 
-interface GoogleDialogProps {
+interface OAuthDialogProps {
   open: boolean;
+  provider: OAuthProvider;
+  providerLabel: string;
   defaultLabel: string;
   onClose: () => void;
   onDone: (status: Status) => void;
@@ -13,7 +15,14 @@ interface GoogleDialogProps {
 
 type Phase = "ready" | "waiting" | "finishing" | "error";
 
-export function GoogleDialog({ open, defaultLabel, onClose, onDone }: GoogleDialogProps) {
+export function OAuthDialog({
+  open,
+  provider,
+  providerLabel,
+  defaultLabel,
+  onClose,
+  onDone,
+}: OAuthDialogProps) {
   const [phase, setPhase] = useState<Phase>("ready");
   const [label, setLabel] = useState(defaultLabel);
   const [url, setUrl] = useState<string | null>(null);
@@ -33,7 +42,7 @@ export function GoogleDialog({ open, defaultLabel, onClose, onDone }: GoogleDial
     setUrl(null);
     setMessage("");
     setLabel(defaultLabel);
-  }, [open, defaultLabel]);
+  }, [open, defaultLabel, provider]);
 
   useEffect(() => {
     if (!open) return;
@@ -46,7 +55,7 @@ export function GoogleDialog({ open, defaultLabel, onClose, onDone }: GoogleDial
         setPhase("finishing");
       } else if (progress.stage === "error") {
         setPhase("error");
-        setMessage(progress.message ?? "Google sign-in failed.");
+        setMessage(progress.message ?? "Sign-in failed.");
       }
     });
     return () => {
@@ -59,7 +68,7 @@ export function GoogleDialog({ open, defaultLabel, onClose, onDone }: GoogleDial
     setMessage("");
     setUrl(null);
     try {
-      const status = await api.addGoogle(label.trim() || defaultLabel);
+      const status = await api.addOAuth(provider, label.trim() || defaultLabel);
       if (alive.current) onDone(status);
     } catch (error) {
       if (alive.current) {
@@ -75,12 +84,16 @@ export function GoogleDialog({ open, defaultLabel, onClose, onDone }: GoogleDial
   };
 
   return (
-    <Modal open={open} title="Connect Google Drive" onClose={phase === "waiting" ? cancel : onClose}>
+    <Modal
+      open={open}
+      title={`Connect ${providerLabel}`}
+      onClose={phase === "waiting" ? cancel : onClose}
+    >
       {phase === "ready" && (
         <div className="dialog-body">
           <p className="dialog-lead">
-            Your browser opens for Google sign-in. LocalDrive never sees your password — it only stores
-            the access token rclone receives.
+            Your browser opens for {providerLabel} sign-in. LocalDrive never sees your password — it
+            only stores the access token rclone receives.
           </p>
           <label className="field">
             <span>Account name</span>
@@ -97,7 +110,7 @@ export function GoogleDialog({ open, defaultLabel, onClose, onDone }: GoogleDial
               Cancel
             </button>
             <button type="button" className="btn btn-primary" onClick={start}>
-              Continue to Google
+              Continue to {providerLabel}
             </button>
           </div>
         </div>
@@ -112,7 +125,7 @@ export function GoogleDialog({ open, defaultLabel, onClose, onDone }: GoogleDial
           <p className="dialog-lead">
             {phase === "finishing"
               ? "Saving the account and refreshing your drive list."
-              : "Sign in with the Google account you want to mount. This window updates on its own."}
+              : `Sign in with the ${providerLabel} account you want to mount. This window updates on its own.`}
           </p>
           {url && phase === "waiting" && (
             <button type="button" className="btn btn-ghost" onClick={() => void api.openUrl(url)}>

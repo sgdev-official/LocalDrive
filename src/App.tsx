@@ -1,31 +1,68 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Box,
   CheckCircle2,
   Cloud,
   Database,
   HardDrive,
   Loader2,
+  Lock,
   RefreshCw,
+  Search,
   ServerOff,
-  ShieldAlert,
 } from "lucide-react";
 import { api, describeError } from "./lib/api";
-import type { Account, Status } from "./lib/types";
+import type { Account, OAuthProvider, Provider, SearchHit, Status } from "./lib/types";
+import { providerName } from "./lib/types";
 import { AccountCard } from "./components/AccountCard";
-import { GoogleDialog } from "./components/GoogleDialog";
+import { BrowseDialog } from "./components/BrowseDialog";
+import { LogDialog } from "./components/LogDialog";
+import { MegaDialog } from "./components/MegaDialog";
+import { OAuthDialog } from "./components/OAuthDialog";
 import { ProviderCard } from "./components/ProviderCard";
+import { SearchDialog } from "./components/SearchDialog";
 import { TeraBoxDialog } from "./components/TeraBoxDialog";
 
 type Toast = { kind: "ok" | "error"; text: string };
+
+const OAUTH_CARDS: Array<{
+  provider: OAuthProvider;
+  icon: typeof Cloud;
+  tone: "blue" | "amber" | "slate";
+  description: string;
+  badge?: string;
+}> = [
+  {
+    provider: "drive",
+    icon: Cloud,
+    tone: "blue",
+    description: "Mount one or more Google accounts.",
+    badge: "Multi-account",
+  },
+  { provider: "dropbox", icon: Box, tone: "blue", description: "Dropbox files on a drive letter." },
+  { provider: "onedrive", icon: Cloud, tone: "blue", description: "Personal or work OneDrive." },
+  { provider: "box", icon: Box, tone: "blue", description: "Box accounts through OAuth." },
+  { provider: "pcloud", icon: Cloud, tone: "blue", description: "pCloud storage, OAuth sign-in." },
+  {
+    provider: "yandex",
+    icon: HardDrive,
+    tone: "blue",
+    description: "Yandex Disk, OAuth sign-in.",
+  },
+];
 
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
-  const [googleOpen, setGoogleOpen] = useState(false);
+  const [oauth, setOauth] = useState<OAuthProvider | null>(null);
+  const [megaOpen, setMegaOpen] = useState(false);
   const [teraOpen, setTeraOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [browseTarget, setBrowseTarget] = useState<{ accountId: string; path: string } | null>(null);
+  const [logAccount, setLogAccount] = useState<Account | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const toastTimer = useRef<number | undefined>(undefined);
 
@@ -72,6 +109,9 @@ export default function App() {
   const accounts = status?.accounts ?? [];
   const letters = status?.letters ?? [];
   const mountedCount = accounts.filter((account) => account.mounted).length;
+  const browseAccount = browseTarget
+    ? accounts.find((account) => account.id === browseTarget.accountId) ?? null
+    : null;
 
   const letterFor = (account: Account) =>
     selected[account.id] ?? account.mounted ?? letters[0] ?? "";
@@ -97,17 +137,25 @@ export default function App() {
     void api.openDrive(drive).catch((error) => notify("error", describeError(error)));
   };
 
-  const nextLabel = (provider: "drive" | "terabox") => {
-    const name = provider === "drive" ? "Google Drive" : "TeraBox";
+  const nextLabel = (provider: Provider) => {
     const used = accounts.filter((account) => account.provider === provider).length + 1;
-    return `${name} ${used}`;
+    return `${providerName(provider)} ${used}`;
   };
 
   const connected = (next: Status, message: string) => {
     setStatus(next);
-    setGoogleOpen(false);
+    setOauth(null);
+    setMegaOpen(false);
     setTeraOpen(false);
     notify("ok", message);
+  };
+
+  const showHit = (hit: SearchHit) => {
+    setSearchOpen(false);
+    setBrowseTarget({
+      accountId: hit.accountId,
+      path: hit.path.includes("/") ? hit.path.slice(0, hit.path.lastIndexOf("/")) : "",
+    });
   };
 
   const doRefresh = async () => {
@@ -132,6 +180,14 @@ export default function App() {
         </div>
 
         <div className="topbar-right">
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => setSearchOpen(true)}
+            disabled={accounts.length === 0}
+          >
+            <Search size={16} /> Search all
+          </button>
           <span
             className={`engine-pill ${status?.engine ? "ok" : "missing"}`}
             title={status?.engine ?? "rclone engine not found"}
@@ -152,10 +208,10 @@ export default function App() {
       </header>
 
       <section className="hero">
-        <h2>Your cloud, on a drive letter.</h2>
+        <h2>Your cloud, on a drive letter — or right here.</h2>
         <p>
-          Connect an account once. LocalDrive mounts it as a normal Windows drive that keeps running
-          after this window closes.
+          Connect an account once, then mount it, browse it without mounting, or search every account
+          at once. Mounts keep running after this window closes.
         </p>
       </section>
 
@@ -182,31 +238,34 @@ export default function App() {
           <section className="block">
             <div className="block-head">
               <h3>Add storage</h3>
-              <span className="muted">Two providers, as many accounts as you need.</span>
+              <span className="muted">Eight connectors, as many accounts as you need.</span>
             </div>
             <div className="provider-grid">
+              {OAUTH_CARDS.map((card) => (
+                <ProviderCard
+                  key={card.provider}
+                  icon={card.icon}
+                  tone={card.tone}
+                  name={providerName(card.provider)}
+                  description={card.description}
+                  badge={card.badge}
+                  onClick={() => setOauth(card.provider)}
+                />
+              ))}
               <ProviderCard
-                icon={Cloud}
-                tone="blue"
-                name="Google Drive"
-                description="Mount one or more Google accounts."
-                badge="Multi-account"
-                onClick={() => setGoogleOpen(true)}
+                icon={Lock}
+                tone="amber"
+                name="MEGA"
+                description="Email, password and optional 2FA."
+                onClick={() => setMegaOpen(true)}
               />
               <ProviderCard
                 icon={Database}
                 tone="amber"
                 name="TeraBox"
-                description="Community connector via an ndus cookie."
+                description="In-app sign-in, multiple accounts."
+                badge="Multi-account"
                 onClick={() => setTeraOpen(true)}
-              />
-              <ProviderCard
-                icon={ShieldAlert}
-                tone="slate"
-                name="Jio Cloud"
-                description="Unavailable — Jio exposes no public API."
-                badge="No API"
-                disabled
               />
             </div>
           </section>
@@ -244,6 +303,8 @@ export default function App() {
                     onMount={() => mount(account)}
                     onUnmount={() => unmount(account)}
                     onOpen={() => account.mounted && open(account.mounted)}
+                    onBrowse={() => setBrowseTarget({ accountId: account.id, path: "" })}
+                    onLogs={() => setLogAccount(account)}
                     onRemove={() => remove(account)}
                   />
                 ))}
@@ -261,11 +322,21 @@ export default function App() {
         </>
       )}
 
-      <GoogleDialog
-        open={googleOpen}
-        defaultLabel={nextLabel("drive")}
-        onClose={() => setGoogleOpen(false)}
-        onDone={(next) => connected(next, "Google Drive connected")}
+      {oauth && (
+        <OAuthDialog
+          open
+          provider={oauth}
+          providerLabel={providerName(oauth)}
+          defaultLabel={nextLabel(oauth)}
+          onClose={() => setOauth(null)}
+          onDone={(next) => connected(next, `${providerName(oauth)} connected`)}
+        />
+      )}
+      <MegaDialog
+        open={megaOpen}
+        defaultLabel={nextLabel("mega")}
+        onClose={() => setMegaOpen(false)}
+        onDone={(next) => connected(next, "MEGA connected")}
       />
       <TeraBoxDialog
         open={teraOpen}
@@ -273,6 +344,15 @@ export default function App() {
         onClose={() => setTeraOpen(false)}
         onDone={(next) => connected(next, "TeraBox connected")}
       />
+      <BrowseDialog
+        open={Boolean(browseTarget && browseAccount)}
+        account={browseAccount}
+        initialPath={browseTarget?.path ?? ""}
+        onClose={() => setBrowseTarget(null)}
+        onNotify={notify}
+      />
+      <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} onOpenHit={showHit} />
+      <LogDialog open={Boolean(logAccount)} account={logAccount} onClose={() => setLogAccount(null)} />
 
       {toast && (
         <div className={`toast ${toast.kind}`} role="status">

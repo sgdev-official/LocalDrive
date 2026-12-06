@@ -53,15 +53,21 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_status,
-            commands::add_google,
+            commands::add_oauth,
+            commands::add_mega,
             commands::add_terabox,
             commands::open_terabox_login,
             commands::connect_terabox,
             commands::close_terabox_login,
+            commands::clear_terabox_session,
             commands::cancel_oauth,
             commands::mount_account,
             commands::unmount,
             commands::remove_account,
+            commands::list_dir,
+            commands::download_file,
+            commands::search_all,
+            commands::get_logs,
             commands::open_drive,
             commands::open_url,
         ])

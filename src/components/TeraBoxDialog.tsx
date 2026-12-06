@@ -79,12 +79,26 @@ export function TeraBoxDialog({ open, defaultLabel, onClose, onDone }: TeraBoxDi
     }
   };
 
+  const useDifferentAccount = async () => {
+    setError("");
+    try {
+      await api.clearTeraboxSession();
+      await api.openTeraboxLogin();
+      setOpened(true);
+      setPhase("signin");
+    } catch (failure) {
+      setPhase("error");
+      setError(describeError(failure));
+    }
+  };
+
   return (
     <Modal open={open} title="Connect TeraBox" onClose={phase === "working" ? () => undefined : close}>
       <div className="dialog-body">
         <p className="dialog-lead">
           Sign in inside the TeraBox window, then press Connect. LocalDrive reads the session from its
-          own window — never from Chrome — and never stores your password.
+          own window — never from Chrome — and never stores your password. Add the same provider again
+          for each extra TeraBox account.
         </p>
 
         <label className="field">
@@ -157,6 +171,17 @@ export function TeraBoxDialog({ open, defaultLabel, onClose, onDone }: TeraBoxDi
         >
           {manual ? "Use the sign-in window instead" : "Trouble signing in? Paste a cookie instead"}
         </button>
+
+        {!manual && (
+          <button
+            type="button"
+            className="link-btn"
+            onClick={useDifferentAccount}
+            disabled={phase === "working"}
+          >
+            Adding another TeraBox account? Clear the saved session first
+          </button>
+        )}
 
         {manual && (
           <>

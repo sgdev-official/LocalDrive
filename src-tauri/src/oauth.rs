@@ -71,19 +71,20 @@ fn extract_token(stdout: &str) -> Option<String> {
     Some(value.to_string())
 }
 
-/// Runs `rclone authorize drive` and returns a single-line token JSON.
+/// Runs `rclone authorize <backend>` and returns a single-line token JSON.
 pub fn authorize(
     engine_path: &Path,
     config: &Path,
     app: &AppHandle,
     cancel: Arc<AtomicBool>,
+    backend: &str,
 ) -> Result<String> {
     emit(app, "launching", None, None);
 
     let mut command = Command::new(engine_path);
     command
         .arg("authorize")
-        .arg("drive")
+        .arg(backend)
         .arg("--auth-no-open-browser")
         .arg("--config")
         .arg(config)
@@ -98,7 +99,7 @@ pub fn authorize(
 
     let mut child = command
         .spawn()
-        .map_err(|_| AppError::from("Could not start Google sign-in."))?;
+        .map_err(|_| AppError::from("Could not start sign-in."))?;
 
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
@@ -153,7 +154,7 @@ pub fn authorize(
             let _ = child.kill();
             let _ = child.wait();
             return Err(AppError::from(
-                "Google sign-in timed out. Close the browser tab and try again.",
+                "Sign-in timed out. Close the browser tab and try again.",
             ));
         }
     }
@@ -163,13 +164,11 @@ pub fn authorize(
     let _ = err_thread.join();
 
     if !status.success() {
-        return Err(AppError::from(
-            "Google sign-in was closed or declined. Try again.",
-        ));
+        return Err(AppError::from("Sign-in was closed or declined. Try again."));
     }
 
     let token = extract_token(&stdout_text)
-        .ok_or_else(|| AppError::from("Google did not return an access token."))?;
+        .ok_or_else(|| AppError::from("The provider did not return an access token."))?;
     emit(app, "finishing", None, None);
     Ok(token)
 }

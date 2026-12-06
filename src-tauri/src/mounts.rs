@@ -92,11 +92,24 @@ fn log_tail(path: &Path) -> String {
         return String::new();
     };
     let length = file.metadata().map(|meta| meta.len()).unwrap_or(0);
-    let start = length.saturating_sub(8192);
+    let start = length.saturating_sub(32768);
     let _ = file.seek(SeekFrom::Start(start));
     let mut text = String::new();
     let _ = file.read_to_string(&mut text);
     text
+}
+
+pub fn log_path(config: &Path, id: &str) -> PathBuf {
+    config
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("cache")
+        .join(id)
+        .join("mount.log")
+}
+
+pub fn read_log(config: &Path, id: &str) -> String {
+    log_tail(&log_path(config, id))
 }
 
 fn mount_error(log: &str) -> String {

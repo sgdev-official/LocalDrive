@@ -185,6 +185,21 @@ pub fn delete_remote(engine: &Path, config: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// rclone stores provider passwords in this reversible obscuring, not in plain text.
+pub fn obscure_password(engine: &Path, config: &Path, password: &str) -> Result<String> {
+    let output = run(
+        engine,
+        config,
+        &["obscure".into(), password.to_string()],
+        Duration::from_secs(20),
+    )?;
+    let value = output.stdout.trim().to_string();
+    if !output.ok || value.is_empty() {
+        return Err(AppError::from("Could not secure the password for rclone."));
+    }
+    Ok(value)
+}
+
 /// Reduce provider failures to a fixed vocabulary: rclone errors can include cookies,
 /// URLs and account details, and none of that should reach the UI or a log file.
 pub fn friendly_provider_error(stderr: &str, provider: &str) -> String {
