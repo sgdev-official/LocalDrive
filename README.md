@@ -56,7 +56,7 @@ Verify a downloaded installer:
 
 ```powershell
 Get-Content .\sha256.txt
-Get-FileHash .\LocalDrive_0.1.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\LocalDrive_0.1.1_x64-setup.exe -Algorithm SHA256
 ```
 
 The two hashes must match.
@@ -73,13 +73,15 @@ Repeat for more accounts. Each account gets its own `gdriveN` remote.
 
 ### TeraBox
 
-1. Sign in at `terabox.com` in your browser.
-2. Open DevTools (`F12`) → **Application** → **Cookies** → `terabox.com`.
-3. Copy the `ndus` value (or the full cookie string).
-4. **Add storage → TeraBox**, paste it, connect.
+1. **Add storage → TeraBox**, name the account, then **Open TeraBox sign-in**.
+2. Sign in in the window that opens. That window is LocalDrive's own session — Chrome is not touched.
+3. Come back and press **Connect**. LocalDrive keeps the session cookie and closes the window.
 
-The TeraBox connector is unofficial and can break when TeraBox changes its service. A cookie that
-works today may be rejected later; connect the account again with a fresh one.
+The TeraBox connector is unofficial and can break when TeraBox changes its service. A session that
+works today may be rejected later; connect the account again to refresh it. LocalDrive never asks for
+or stores your TeraBox password.
+
+If the sign-in window cannot be used, the same dialog has a fallback for pasting an `ndus` cookie.
 
 ### Unmounting
 
@@ -109,7 +111,8 @@ React UI  ──invoke──▶  Rust (Tauri)  ──spawns──▶  rclone mou
   not separately encrypted.
 - **Cache:** full VFS cache makes reads and writes reliable, at the cost of disk space. The default
   cap is 10 GB per mount.
-- **TeraBox:** community backend, read/write support varies, and the session can expire.
+- **TeraBox:** community backend, read/write support varies, and the session can expire. The login
+  window keeps its own persistent WebView session, so reconnects usually do not need a new password.
 - **Windows only.** The mount layer is WinFsp.
 
 ## Credits

@@ -54,13 +54,12 @@ pub fn open_url(url: &str) -> Result<()> {
 
 fn extract_url(line: &str) -> Option<String> {
     let start = line.find("http://127.0.0.1:")?;
-    let url = line[start..]
+    // The redirect notice line also contains a URL; only the /auth?state= link is openable.
+    let candidate = line[start..]
         .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    (!url.is_empty()).then_some(url)
+        .next()?
+        .trim_end_matches(|c: char| matches!(c, '"' | '\'' | ')' | ',' | '.'));
+    candidate.contains("/auth?state=").then(|| candidate.to_string())
 }
 
 fn extract_token(stdout: &str) -> Option<String> {
@@ -199,5 +198,11 @@ mod tests {
             "http://127.0.0.1:53682/auth?state=x"
         );
         assert!(extract_url("no link here").is_none());
+    }
+
+    #[test]
+    fn the_redirect_notice_is_not_opened() {
+        let line = "2026/01/01 NOTICE: Make sure your Redirect URL is set to \"http://127.0.0.1:53682/\" in your custom config.";
+        assert!(extract_url(line).is_none());
     }
 }

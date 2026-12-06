@@ -35,6 +35,9 @@ jobs:
       - name: Build installer
         run: npx tauri build --bundles nsis
 
+      - name: Test Rust
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
       - name: Write sha256.txt
         shell: pwsh
         run: |

@@ -198,6 +198,8 @@ fn add_google_inner(app: &AppHandle, label: String) -> Result<Status> {
     status_inner(app)
 }
 
+const LOGIN_LABEL: &str = "terabox-login";
+
 #[tauri::command]
 pub async fn add_terabox(app: AppHandle, cookie: String, label: String) -> Result<Status> {
     let worker = app.clone();
@@ -205,13 +207,17 @@ pub async fn add_terabox(app: AppHandle, cookie: String, label: String) -> Resul
 }
 
 fn add_terabox_inner(app: &AppHandle, cookie: String, label: String) -> Result<Status> {
-    let state = app.state::<crate::AppState>();
-    let engine_path = require_engine(&state)?;
-    let config = state.config.clone();
     let cookie = cookie.trim().to_string();
     if cookie.is_empty() || cookie.len() > 8192 {
         return Err(AppError::from("Paste the TeraBox ndus cookie first."));
     }
+    register_terabox(app, cookie, label)
+}
+
+fn register_terabox(app: &AppHandle, cookie: String, label: String) -> Result<Status> {
+    let state = app.state::<crate::AppState>();
+    let engine_path = require_engine(&state)?;
+    let config = state.config.clone();
 
     let name = engine::next_name(&engine_path, &config, "terabox")?;
     engine::create_remote(&engine_path, &config, &name, "terabox", &[("cookie", cookie.as_str())])?;
@@ -257,6 +263,78 @@ fn add_terabox_inner(app: &AppHandle, cookie: String, label: String) -> Result<S
         store.save(&state.store_path)?;
     }
     status_inner(app)
+}
+
+#[tauri::command]
+pub async fn open_terabox_login(app: AppHandle) -> Result<()> {
+    let worker = app.clone();
+    offload(move || open_login_window(&worker)).await
+}
+
+fn open_login_window(app: &AppHandle) -> Result<()> {
+    if let Some(window) = app.get_webview_window(LOGIN_LABEL) {
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+
+    let url = tauri::Url::parse("https://www.terabox.com/")
+        .map_err(|_| AppError::from("Could not open the TeraBox page."))?;
+
+    tauri::WebviewWindowBuilder::new(app, LOGIN_LABEL, tauri::WebviewUrl::External(url))
+        .title("Sign in to TeraBox")
+        .inner_size(920.0, 720.0)
+        .min_inner_size(640.0, 520.0)
+        .center()
+        .build()
+        .map_err(|error| AppError(format!("Could not open the TeraBox window: {error}")))?;
+    Ok(())
+}
+
+/// The login window keeps its own WebView2 session, so only the cookie it holds is used.
+fn read_ndus(window: &tauri::WebviewWindow) -> Option<String> {
+    for page in ["https://www.terabox.com/", "https://1024terabox.com/"] {
+        let Ok(url) = page.parse::<tauri::Url>() else {
+            continue;
+        };
+        let Ok(cookies) = window.cookies_for_url(url) else {
+            continue;
+        };
+        for cookie in cookies {
+            if cookie.name() == "ndus" {
+                let value = cookie.value().trim();
+                if !value.is_empty() {
+                    return Some(format!("ndus={value}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+pub async fn connect_terabox(app: AppHandle, label: String) -> Result<Status> {
+    let worker = app.clone();
+    offload(move || connect_terabox_inner(&worker, label)).await
+}
+
+fn connect_terabox_inner(app: &AppHandle, label: String) -> Result<Status> {
+    let window = app
+        .get_webview_window(LOGIN_LABEL)
+        .ok_or_else(|| AppError::from("Open the TeraBox sign-in window first."))?;
+    let cookie = read_ndus(&window)
+        .ok_or_else(|| AppError::from("Sign in to TeraBox first, then press Connect."))?;
+    let status = register_terabox(app, cookie, label)?;
+    let _ = window.close();
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn close_terabox_login(app: AppHandle) -> Result<()> {
+    if let Some(window) = app.get_webview_window(LOGIN_LABEL) {
+        let _ = window.close();
+    }
+    Ok(())
 }
 
 #[tauri::command]
