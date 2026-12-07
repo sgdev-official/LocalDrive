@@ -1,7 +1,8 @@
 # LocalDrive
 
-Mount Google Drive, Dropbox, OneDrive, Box, pCloud, Yandex Disk, MEGA and TeraBox as normal
-Windows drives, from one small desktop app.
+Mount Google Drive, Dropbox, OneDrive, Box, pCloud, Yandex Disk, MEGA, TeraBox, any S3/R2
+bucket, and Backblaze B2 as normal Windows drives — or use them from a clean dashboard without
+mounting anything.
 
 LocalDrive is a Tauri app: a Rust backend, a React interface, and a bundled [rclone](https://rclone.org/)
 engine. Drives run as detached rclone processes, so they stay mounted after you close the window.
@@ -10,8 +11,9 @@ engine. Drives run as detached rclone processes, so they stay mounted after you 
 
 ## What it does
 
-- Mounts any number of accounts from eight providers, each on its own drive letter.
-- Browses every account inside the app, with downloads, even when nothing is mounted.
+- Mounts any number of accounts from ten connectors, each on its own drive letter.
+- A dashboard that browses every account inside the app, even when nothing is mounted: folders,
+  file sizes, dates, downloads, and uploads into the folder you are viewing.
 - Searches file names across every connected account at once — including TeraBox, which has no
   search API, by scanning it through rclone.
 - Shows a live tail of each account's mount log.
@@ -59,12 +61,16 @@ Verify a downloaded installer:
 
 ```powershell
 Get-Content .\sha256.txt
-Get-FileHash .\LocalDrive_0.2.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\LocalDrive_0.3.0_x64-setup.exe -Algorithm SHA256
 ```
 
 The two hashes must match.
 
 ## Using it
+
+The left sidebar lists your drives. Pick one and the dashboard shows its files; **Upload** sends
+files into the folder currently open. Nothing has to be mounted for browsing or uploading. Mounting
+only adds a drive letter for other Windows apps.
 
 ### Accounts with browser sign-in
 
@@ -72,7 +78,7 @@ The two hashes must match.
 
 1. **Add storage → provider**, name the account, continue.
 2. Sign in in the browser that opens. LocalDrive stores only the token rclone returns.
-3. Pick a drive letter and press **Mount**, or press **Browse** to use it without mounting.
+3. The account appears in the sidebar. Browse it directly, or press **Mount** to give it a letter.
 
 Repeat for more accounts. Each account gets its own remote (`gdrive1`, `dropbox1`, and so on).
 
@@ -97,19 +103,37 @@ or stores your TeraBox password.
 
 If the sign-in window cannot be used, the same dialog has a fallback for pasting an `ndus` cookie.
 
-### Browse, search and logs
+### Object storage: S3, R2, MinIO, Backblaze
 
-- **Browse** opens the account's folders inside LocalDrive through rclone. Opening a file downloads it
-  to `Downloads\LocalDrive` and launches it with the default app. No mount is needed.
+- **Add storage → S3 / R2 bucket** connects anything S3-compatible: Amazon S3, Cloudflare R2,
+  Backblaze B2 over S3, MinIO, Wasabi, iDrive, or another endpoint. Pick a preset, then enter the
+  access key, secret key, region and endpoint.
+- **Add storage → Backblaze B2** uses Backblaze's native API: key ID plus application key.
+
+Buckets appear as top-level folders. For Cloudflare R2, the API token must be allowed to list
+buckets; a token locked to a single bucket cannot open the account root. Create the token with
+bucket listing (or use a bucket-wide admin token) if you want the dashboard to show every bucket.
+
+MediaFire is not supported: rclone, the engine LocalDrive is built on, has no MediaFire backend and
+MediaFire exposes no mountable protocol.
+
+### Dashboard, uploads, search and logs
+
+- The dashboard lists folders with size and modified date. Opening a file downloads it to
+  `Downloads\LocalDrive` and launches it with the default app. No mount is needed.
+- **Upload** opens a file picker and copies the chosen files into the folder you are viewing, through
+  rclone. It works on mounted and unmounted accounts alike.
 - **Search all** in the header looks for a file name in every connected account in parallel. TeraBox
   and other backends without a search API are scanned directly, with a 40-second budget per account
   and at most 100 matches per account.
-- The log button on each account shows a live tail of its rclone mount log. Accounts that were never
-  mounted have no log yet.
+- The log button on the selected drive shows a live tail of its rclone mount log. Accounts that were
+  never mounted have no log yet.
 
 ### Unmounting
 
 Use **Unmount** in the app. Closing the window does **not** unmount anything — that is the point.
+After unmounting, the account stays in the sidebar and the dashboard keeps working; only the drive
+letter disappears.
 
 ## How it works
 
@@ -132,8 +156,14 @@ React UI  ──invoke──▶  Rust (Tauri)  ──spawns──▶  rclone mou
 - **Search:** there is no global search API. LocalDrive lists file names through each backend, four
   accounts at a time, and stops at about 40 seconds and 100 matches per account. Very large drives may
   return partial results.
-- **Tokens and passwords:** `rclone.conf` is plain text on your disk, protected by your Windows user
-  profile. It is not separately encrypted. MEGA passwords are obscured by rclone, which is reversible.
+- **Tokens, keys and passwords:** `rclone.conf` is plain text on your disk, protected by your Windows
+  user profile. It is not separately encrypted. MEGA passwords are obscured by rclone, which is
+  reversible; S3 and B2 keys are stored as given.
+- **Uploads:** files are copied one at a time through rclone, with a 10-minute timeout per file,
+  overwriting same-named files in the target folder.
+- **Object storage roots:** R2 and scoped S3 tokens that cannot list buckets will fail when opening
+  the account root. Use a token with bucket listing, or a Backblaze application key with access to
+  the buckets you need.
 - **Cache:** full VFS cache makes reads and writes reliable, at the cost of disk space. The default
   cap is 10 GB per mount.
 - **TeraBox:** community backend, read/write support varies, and the session can expire. The login

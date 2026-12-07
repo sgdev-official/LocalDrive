@@ -46,6 +46,7 @@ impl AppState {
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let state = AppState::new(app.handle()).map_err(|error| error.to_string())?;
             app.manage(state);
@@ -55,6 +56,8 @@ pub fn run() {
             commands::get_status,
             commands::add_oauth,
             commands::add_mega,
+            commands::add_s3,
+            commands::add_b2,
             commands::add_terabox,
             commands::open_terabox_login,
             commands::connect_terabox,
@@ -66,6 +69,7 @@ pub fn run() {
             commands::remove_account,
             commands::list_dir,
             commands::download_file,
+            commands::upload_files,
             commands::search_all,
             commands::get_logs,
             commands::open_drive,

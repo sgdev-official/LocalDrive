@@ -6,9 +6,11 @@ export type Provider =
   | "pcloud"
   | "yandex"
   | "mega"
-  | "terabox";
+  | "terabox"
+  | "s3"
+  | "b2";
 
-export type OAuthProvider = Exclude<Provider, "terabox" | "mega">;
+export type OAuthProvider = "drive" | "dropbox" | "onedrive" | "box" | "pcloud" | "yandex";
 
 export const PROVIDER_NAMES: Record<Provider, string> = {
   drive: "Google Drive",
@@ -19,6 +21,8 @@ export const PROVIDER_NAMES: Record<Provider, string> = {
   yandex: "Yandex Disk",
   mega: "MEGA",
   terabox: "TeraBox",
+  s3: "S3 / R2 bucket",
+  b2: "Backblaze B2",
 };
 
 export function providerName(provider: string): string {
@@ -63,6 +67,11 @@ export interface BrowseEntry {
 export interface BrowseListing {
   path: string;
   entries: BrowseEntry[];
+}
+
+export interface UploadSummary {
+  uploaded: number;
+  failed: string[];
 }
 
 export interface SearchHit {

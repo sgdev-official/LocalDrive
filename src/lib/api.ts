@@ -6,6 +6,7 @@ import type {
   OAuthProvider,
   SearchGroup,
   Status,
+  UploadSummary,
 } from "./types";
 
 export const api = {
@@ -15,6 +16,24 @@ export const api = {
   addMega: (user: string, pass: string, twofa: string, label: string) =>
     invoke<Status>("add_mega", { user, pass, twofa, label }),
   addTerabox: (cookie: string, label: string) => invoke<Status>("add_terabox", { cookie, label }),
+  addS3: (
+    provider: string,
+    accessKey: string,
+    secretKey: string,
+    region: string,
+    endpoint: string,
+    label: string,
+  ) =>
+    invoke<Status>("add_s3", {
+      provider,
+      accessKey,
+      secretKey,
+      region,
+      endpoint,
+      label,
+    }),
+  addB2: (account: string, key: string, label: string) =>
+    invoke<Status>("add_b2", { account, key, label }),
   openTeraboxLogin: () => invoke<void>("open_terabox_login"),
   connectTerabox: (label: string) => invoke<Status>("connect_terabox", { label }),
   closeTeraboxLogin: () => invoke<void>("close_terabox_login"),
@@ -25,6 +44,8 @@ export const api = {
   unmount: (id: string) => invoke<Status>("unmount", { id }),
   listDir: (id: string, path: string) => invoke<BrowseListing>("list_dir", { id, path }),
   downloadFile: (id: string, path: string) => invoke<string>("download_file", { id, path }),
+  uploadFiles: (id: string, path: string, files: string[]) =>
+    invoke<UploadSummary>("upload_files", { id, path, files }),
   searchAll: (query: string) => invoke<SearchGroup[]>("search_all", { query }),
   getLogs: (id: string) => invoke<string>("get_logs", { id }),
   openDrive: (drive: string) => invoke<void>("open_drive", { drive }),

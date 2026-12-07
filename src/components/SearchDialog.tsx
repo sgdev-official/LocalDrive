@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FileSearch, Loader2, Search } from "lucide-react";
 import { api, describeError } from "../lib/api";
 import type { SearchGroup, SearchHit } from "../lib/types";
@@ -6,6 +6,7 @@ import { Modal } from "./Modal";
 
 interface SearchDialogProps {
   open: boolean;
+  initialQuery?: string;
   onClose: () => void;
   onOpenHit: (hit: SearchHit) => void;
 }
@@ -23,14 +24,14 @@ function formatSize(size: number): string {
   return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unit]}`;
 }
 
-export function SearchDialog({ open, onClose, onOpenHit }: SearchDialogProps) {
+export function SearchDialog({ open, initialQuery = "", onClose, onOpenHit }: SearchDialogProps) {
   const [query, setQuery] = useState("");
   const [groups, setGroups] = useState<SearchGroup[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const run = async () => {
-    const text = query.trim();
+  const run = async (textArg?: string) => {
+    const text = (textArg ?? query).trim();
     if (!text) {
       setError("Type part of a file name first.");
       return;
@@ -46,6 +47,16 @@ export function SearchDialog({ open, onClose, onOpenHit }: SearchDialogProps) {
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!open) return;
+    const next = initialQuery.trim();
+    setQuery(next);
+    setGroups(null);
+    setError("");
+    if (next) void run(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialQuery]);
 
   const total = groups?.reduce((count, group) => count + group.hits.length, 0) ?? 0;
 

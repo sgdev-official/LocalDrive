@@ -55,6 +55,13 @@ pub struct BrowseListing {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UploadSummary {
+    uploaded: usize,
+    failed: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     account_id: String,
     label: String,
@@ -163,6 +170,8 @@ fn provider_display(provider: &str) -> &'static str {
         "box" => "Box",
         "pcloud" => "pCloud",
         "yandex" => "Yandex Disk",
+        "s3" => "S3 storage",
+        "b2" => "Backblaze B2",
         _ => "Cloud storage",
     }
 }
@@ -388,15 +397,118 @@ fn add_mega_inner(
 
     let state = app.state::<crate::AppState>();
     let engine_path = require_engine(&state)?;
-    let config = state.config.clone();
-    let name = engine::next_name(&engine_path, &config, "mega")?;
-    let obscured = engine::obscure_password(&engine_path, &config, &pass)?;
+    let obscured = engine::obscure_password(&engine_path, &state.config, &pass)?;
 
-    let mut pairs = vec![("user", user.as_str()), ("pass", obscured.as_str())];
+    let mut pairs = vec![
+        ("user".to_string(), user),
+        ("pass".to_string(), obscured),
+    ];
     if !twofa.is_empty() {
-        pairs.push(("2fa", twofa.as_str()));
+        pairs.push(("2fa".to_string(), twofa));
     }
-    engine::create_remote(&engine_path, &config, &name, "mega", &pairs)?;
+    register_keyed_remote(app, "mega", pairs, label)
+}
+
+#[tauri::command]
+pub async fn add_s3(
+    app: AppHandle,
+    provider: String,
+    access_key: String,
+    secret_key: String,
+    region: String,
+    endpoint: String,
+    label: String,
+) -> Result<Status> {
+    let worker = app.clone();
+    offload(move || {
+        add_s3_inner(&worker, provider, access_key, secret_key, region, endpoint, label)
+    })
+    .await
+}
+
+fn add_s3_inner(
+    app: &AppHandle,
+    provider: String,
+    access_key: String,
+    secret_key: String,
+    region: String,
+    endpoint: String,
+    label: String,
+) -> Result<Status> {
+    let access_key = access_key.trim().to_string();
+    let secret_key = secret_key.trim().to_string();
+    if access_key.is_empty() || secret_key.is_empty() {
+        return Err(AppError::from(
+            "Enter the access key and secret key for the bucket provider.",
+        ));
+    }
+
+    let (kind, default_region) = match provider.as_str() {
+        "aws" => ("AWS", "us-east-1"),
+        "r2" => ("Cloudflare", "auto"),
+        "b2" => ("Backblaze", "us-west-004"),
+        "minio" => ("Minio", "us-east-1"),
+        _ => ("Other", "us-east-1"),
+    };
+    let region = if region.trim().is_empty() {
+        default_region.to_string()
+    } else {
+        region.trim().to_string()
+    };
+    let endpoint = endpoint.trim().trim_end_matches('/').to_string();
+    if matches!(provider.as_str(), "r2" | "other") && endpoint.is_empty() {
+        return Err(AppError::from(
+            "Enter the endpoint URL, for example https://<account>.r2.cloudflarestorage.com.",
+        ));
+    }
+
+    let mut pairs = vec![
+        ("provider".to_string(), kind.to_string()),
+        ("access_key_id".to_string(), access_key),
+        ("secret_access_key".to_string(), secret_key),
+        ("region".to_string(), region),
+    ];
+    if !endpoint.is_empty() {
+        pairs.push(("endpoint".to_string(), endpoint));
+    }
+    register_keyed_remote(app, "s3", pairs, label)
+}
+
+#[tauri::command]
+pub async fn add_b2(app: AppHandle, account: String, key: String, label: String) -> Result<Status> {
+    let worker = app.clone();
+    offload(move || add_b2_inner(&worker, account, key, label)).await
+}
+
+fn add_b2_inner(app: &AppHandle, account: String, key: String, label: String) -> Result<Status> {
+    let account = account.trim().to_string();
+    let key = key.trim().to_string();
+    if account.is_empty() || key.is_empty() {
+        return Err(AppError::from(
+            "Enter the Backblaze key ID and application key.",
+        ));
+    }
+    let pairs = vec![("account".to_string(), account), ("key".to_string(), key)];
+    register_keyed_remote(app, "b2", pairs, label)
+}
+
+/// Shared tail for password/key based providers: create, verify, then save.
+fn register_keyed_remote(
+    app: &AppHandle,
+    provider: &'static str,
+    pairs: Vec<(String, String)>,
+    label: String,
+) -> Result<Status> {
+    let state = app.state::<crate::AppState>();
+    let engine_path = require_engine(&state)?;
+    let config = state.config.clone();
+    let name = engine::next_name(&engine_path, &config, provider_prefix(provider))?;
+
+    let refs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    engine::create_remote(&engine_path, &config, &name, provider, &refs)?;
 
     let check = engine::run(
         &engine_path,
@@ -416,7 +528,10 @@ fn add_mega_inner(
         Ok(output) if output.ok => {}
         Ok(output) => {
             let _ = engine::delete_remote(&engine_path, &config, &name);
-            return Err(AppError(engine::friendly_provider_error(&output.stderr, "MEGA")));
+            return Err(AppError(engine::friendly_provider_error(
+                &output.stderr,
+                provider_display(provider),
+            )));
         }
         Err(error) => {
             let _ = engine::delete_remote(&engine_path, &config, &name);
@@ -424,12 +539,12 @@ fn add_mega_inner(
         }
     }
 
-    let label = clean_label(&label, fallback_label("mega", &name));
+    let label = clean_label(&label, fallback_label(provider, &name));
     {
         let mut store = lock(&state.store);
         store.accounts.push(Account {
             id: name,
-            provider: "mega".into(),
+            provider: provider.into(),
             label,
             created: now(),
         });
@@ -741,6 +856,90 @@ fn download_file_inner(app: &AppHandle, id: String, path: String) -> Result<Stri
 }
 
 #[tauri::command]
+pub async fn upload_files(
+    app: AppHandle,
+    id: String,
+    path: String,
+    files: Vec<String>,
+) -> Result<UploadSummary> {
+    let worker = app.clone();
+    offload(move || upload_files_inner(&worker, id, path, files)).await
+}
+
+fn upload_files_inner(
+    app: &AppHandle,
+    id: String,
+    path: String,
+    files: Vec<String>,
+) -> Result<UploadSummary> {
+    if files.is_empty() {
+        return Err(AppError::from("Choose at least one file to upload."));
+    }
+    if files.len() > 200 {
+        return Err(AppError::from("Upload at most 200 files at a time."));
+    }
+
+    let state = app.state::<crate::AppState>();
+    let engine_path = require_engine(&state)?;
+    let account = account_of(&state, &id)?;
+    let path = clean_remote_path(&path)?;
+
+    let mut summary = UploadSummary {
+        uploaded: 0,
+        failed: Vec::new(),
+    };
+
+    for raw in files {
+        let source = PathBuf::from(&raw);
+        let Some(name) = source.file_name().and_then(|name| name.to_str()) else {
+            summary.failed.push(raw);
+            continue;
+        };
+        if !source.is_file() {
+            summary.failed.push(name.to_string());
+            continue;
+        }
+
+        let target = if path.is_empty() {
+            name.to_string()
+        } else {
+            format!("{path}/{name}")
+        };
+
+        let output = engine::run(
+            &engine_path,
+            &state.config,
+            &[
+                "copyto".into(),
+                source.to_string_lossy().to_string(),
+                remote_arg(&id, &target),
+                "--timeout".into(),
+                "10m".into(),
+            ],
+            Duration::from_secs(900),
+        );
+
+        match output {
+            Ok(output) if output.ok => summary.uploaded += 1,
+            Ok(output) => summary.failed.push(format!(
+                "{name}: {}",
+                engine::friendly_provider_error(&output.stderr, provider_display(&account.provider))
+            )),
+            Err(_) => summary.failed.push(name.to_string()),
+        }
+    }
+
+    if summary.uploaded == 0 && !summary.failed.is_empty() {
+        return Err(AppError(format!(
+            "Upload failed. {}",
+            summary.failed.first().cloned().unwrap_or_default()
+        )));
+    }
+
+    Ok(summary)
+}
+
+#[tauri::command]
 pub async fn search_all(app: AppHandle, query: String) -> Result<Vec<SearchGroup>> {
     let worker = app.clone();
     offload(move || search_all_inner(&worker, query)).await
@@ -1037,6 +1236,8 @@ mod tests {
             clean_label("", fallback_label("terabox", "terabox2")),
             "TeraBox 2"
         );
+        assert_eq!(fallback_label("s3", "s31"), "S3 storage 1");
+        assert_eq!(fallback_label("b2", "b22"), "Backblaze B2 2");
     }
 
     #[test]
