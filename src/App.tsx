@@ -22,6 +22,7 @@ import { AddStorageDialog } from "./components/AddStorageDialog";
 import { FileBrowser } from "./components/FileBrowser";
 import { LogDialog } from "./components/LogDialog";
 import { MegaDialog } from "./components/MegaDialog";
+import { MediaFireDialog } from "./components/MediaFireDialog";
 import { OAuthDialog } from "./components/OAuthDialog";
 import { SearchDialog } from "./components/SearchDialog";
 import { StorageDialog } from "./components/StorageDialog";
@@ -33,6 +34,7 @@ import { providerName } from "./lib/types";
 type Toast = { kind: "ok" | "error"; text: string };
 
 function iconFor(provider: Provider) {
+  if (provider === "mediafire") return Flame;
   if (provider === "mega" || provider === "terabox") return Database;
   if (provider === "s3") return Boxes;
   if (provider === "b2") return Flame;
@@ -40,7 +42,7 @@ function iconFor(provider: Provider) {
 }
 
 function toneFor(provider: Provider) {
-  if (provider === "mega" || provider === "terabox") return "amber";
+  if (provider === "mega" || provider === "terabox" || provider === "mediafire") return "amber";
   if (provider === "s3" || provider === "b2") return "slate";
   return "blue";
 }
@@ -55,6 +57,7 @@ export default function App() {
   const [oauth, setOauth] = useState<OAuthProvider | null>(null);
   const [megaOpen, setMegaOpen] = useState(false);
   const [teraOpen, setTeraOpen] = useState(false);
+  const [mfOpen, setMfOpen] = useState(false);
   const [storage, setStorage] = useState<"s3" | "b2" | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -152,6 +155,7 @@ export default function App() {
     setOauth(null);
     setMegaOpen(false);
     setTeraOpen(false);
+    setMfOpen(false);
     setStorage(null);
     notify("ok", message);
   };
@@ -307,8 +311,8 @@ export default function App() {
                 <h2>Mount it. Or just use it right here.</h2>
                 <p className="welcome-lead">
                   Connect Google Drive, Dropbox, OneDrive, Box, pCloud, Yandex Disk, MEGA, TeraBox,
-                  any S3/R2 bucket, or Backblaze B2. Browse, upload and search without mounting
-                  anything — or put the same account on a drive letter.
+                  MediaFire, any S3/R2 bucket, or Backblaze B2. Browse, upload and search without
+                  mounting anything — or put the same account on a drive letter.
                 </p>
                 <button type="button" className="btn btn-primary big" onClick={() => setAddOpen(true)}>
                   <Plus size={17} /> Add your first storage
@@ -360,7 +364,14 @@ export default function App() {
                   </div>
 
                   <div className="drive-actions">
-                    {active.mounted ? (
+                    {active.provider === "mediafire" ? (
+                      <span
+                        className="mount-note"
+                        title="MediaFire has no WebDAV access, so it stays inside the dashboard."
+                      >
+                        Dashboard only — no drive letter
+                      </span>
+                    ) : active.mounted ? (
                       <>
                         <button
                           type="button"
@@ -460,6 +471,7 @@ export default function App() {
         onOAuth={(provider) => choose(() => setOauth(provider))}
         onMega={() => choose(() => setMegaOpen(true))}
         onTerabox={() => choose(() => setTeraOpen(true))}
+        onMediaFire={() => choose(() => setMfOpen(true))}
         onBucket={(mode) => choose(() => setStorage(mode))}
       />
 
@@ -484,6 +496,12 @@ export default function App() {
         defaultLabel={nextLabel("terabox")}
         onClose={() => setTeraOpen(false)}
         onDone={(next) => connected(next, "TeraBox connected")}
+      />
+      <MediaFireDialog
+        open={mfOpen}
+        defaultLabel={nextLabel("mediafire")}
+        onClose={() => setMfOpen(false)}
+        onDone={(next) => connected(next, "MediaFire connected")}
       />
       <StorageDialog
         open={storage !== null}

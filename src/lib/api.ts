@@ -16,6 +16,8 @@ export const api = {
   addMega: (user: string, pass: string, twofa: string, label: string) =>
     invoke<Status>("add_mega", { user, pass, twofa, label }),
   addTerabox: (cookie: string, label: string) => invoke<Status>("add_terabox", { cookie, label }),
+  addMediafire: (email: string, password: string, label: string) =>
+    invoke<Status>("add_mediafire", { email, password, label }),
   addS3: (
     provider: string,
     accessKey: string,

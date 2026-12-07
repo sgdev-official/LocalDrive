@@ -7,6 +7,7 @@ export type Provider =
   | "yandex"
   | "mega"
   | "terabox"
+  | "mediafire"
   | "s3"
   | "b2";
 
@@ -21,6 +22,7 @@ export const PROVIDER_NAMES: Record<Provider, string> = {
   yandex: "Yandex Disk",
   mega: "MEGA",
   terabox: "TeraBox",
+  mediafire: "MediaFire",
   s3: "S3 / R2 bucket",
   b2: "Backblaze B2",
 };

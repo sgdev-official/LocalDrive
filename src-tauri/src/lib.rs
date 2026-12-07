@@ -1,6 +1,7 @@
 mod commands;
 mod engine;
 mod error;
+mod mediafire;
 mod mounts;
 mod oauth;
 mod store;
@@ -58,6 +59,7 @@ pub fn run() {
             commands::add_mega,
             commands::add_s3,
             commands::add_b2,
+            commands::add_mediafire,
             commands::add_terabox,
             commands::open_terabox_login,
             commands::connect_terabox,

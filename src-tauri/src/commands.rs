@@ -10,6 +10,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::engine;
 use crate::error::{AppError, Result};
+use crate::mediafire;
 use crate::mounts;
 use crate::oauth;
 use crate::store::{Account, MountRecord};
@@ -170,6 +171,7 @@ fn provider_display(provider: &str) -> &'static str {
         "box" => "Box",
         "pcloud" => "pCloud",
         "yandex" => "Yandex Disk",
+        "mediafire" => "MediaFire",
         "s3" => "S3 storage",
         "b2" => "Backblaze B2",
         _ => "Cloud storage",
@@ -248,9 +250,9 @@ pub fn status_inner(app: &AppHandle) -> Result<Status> {
     store.mounts.retain(|record| mounts::cleanup(record));
 
     if let Some(remotes) = remotes {
-        store
-            .accounts
-            .retain(|account| remotes.get(&account.id) == Some(&account.provider));
+        store.accounts.retain(|account| {
+            account.provider == "mediafire" || remotes.get(&account.id) == Some(&account.provider)
+        });
     }
 
     if store.mounts.len() + store.accounts.len() != before {
@@ -361,6 +363,7 @@ fn add_oauth_inner(app: &AppHandle, provider: String, label: String) -> Result<S
             provider: provider.id.into(),
             label,
             created: now(),
+            session: None,
         });
         store.save(&state.store_path)?;
     }
@@ -547,10 +550,91 @@ fn register_keyed_remote(
             provider: provider.into(),
             label,
             created: now(),
+            session: None,
         });
         store.save(&state.store_path)?;
     }
     status_inner(app)
+}
+
+#[tauri::command]
+pub async fn add_mediafire(
+    app: AppHandle,
+    email: String,
+    password: String,
+    label: String,
+) -> Result<Status> {
+    let worker = app.clone();
+    offload(move || add_mediafire_inner(&worker, email, password, label)).await
+}
+
+fn add_mediafire_inner(
+    app: &AppHandle,
+    email: String,
+    password: String,
+    label: String,
+) -> Result<Status> {
+    let email = email.trim().to_string();
+    if email.is_empty() || !email.contains('@') {
+        return Err(AppError::from("Enter the email address of your MediaFire account."));
+    }
+    if password.is_empty() || password.len() > 512 {
+        return Err(AppError::from("Enter your MediaFire password."));
+    }
+
+    let state = app.state::<crate::AppState>();
+    let session = mediafire::Client::login(&email, &password)?;
+    let mut client = mediafire::Client::new(session);
+    client.list("")?;
+
+    let name = next_local_name(&state, "mediafire");
+    let label = clean_label(&label, fallback_label("mediafire", &name));
+    {
+        let mut store = lock(&state.store);
+        store.accounts.push(Account {
+            id: name,
+            provider: "mediafire".into(),
+            label,
+            created: now(),
+            session: Some(client.session().clone()),
+        });
+        store.save(&state.store_path)?;
+    }
+    status_inner(app)
+}
+
+fn next_local_name(state: &crate::AppState, prefix: &str) -> String {
+    let store = lock(&state.store);
+    for index in 1..10_000 {
+        let name = format!("{prefix}{index}");
+        if !store.accounts.iter().any(|account| account.id == name) {
+            return name;
+        }
+    }
+    format!("{prefix}{}", now())
+}
+
+/// Runs one MediaFire request and saves the rotated signature key.
+fn with_mediafire<T>(
+    app: &AppHandle,
+    id: &str,
+    work: impl FnOnce(&mut mediafire::Client) -> Result<T>,
+) -> Result<T> {
+    let state = app.state::<crate::AppState>();
+    let account = account_of(&state, id)?;
+    let session = account
+        .session
+        .ok_or_else(|| AppError::from("Reconnect this MediaFire account."))?;
+    let mut client = mediafire::Client::new(session);
+    let result = work(&mut client);
+    {
+        let mut store = lock(&state.store);
+        if let Some(entry) = store.accounts.iter_mut().find(|entry| entry.id == id) {
+            entry.session = Some(client.session().clone());
+        }
+        let _ = store.save(&state.store_path);
+    }
+    result
 }
 
 const LOGIN_LABEL: &str = "terabox-login";
@@ -614,6 +698,7 @@ fn register_terabox(app: &AppHandle, cookie: String, label: String) -> Result<St
             provider: "terabox".into(),
             label,
             created: now(),
+            session: None,
         });
         store.save(&state.store_path)?;
     }
@@ -738,9 +823,14 @@ pub async fn list_dir(app: AppHandle, id: String, path: String) -> Result<Browse
 
 fn list_dir_inner(app: &AppHandle, id: String, path: String) -> Result<BrowseListing> {
     let state = app.state::<crate::AppState>();
-    let engine_path = require_engine(&state)?;
     let account = account_of(&state, &id)?;
     let path = clean_remote_path(&path)?;
+
+    if account.provider == "mediafire" {
+        return list_mediafire(app, &id, &path);
+    }
+
+    let engine_path = require_engine(&state)?;
 
     let output = engine::run(
         &engine_path,
@@ -799,6 +889,27 @@ fn list_dir_inner(app: &AppHandle, id: String, path: String) -> Result<BrowseLis
     Ok(BrowseListing { path, entries })
 }
 
+fn list_mediafire(app: &AppHandle, id: &str, path: &str) -> Result<BrowseListing> {
+    let entries = with_mediafire(app, id, |client| client.list(path))?;
+    Ok(BrowseListing {
+        path: path.to_string(),
+        entries: entries
+            .into_iter()
+            .map(|entry| BrowseEntry {
+                name: entry.name.clone(),
+                path: if path.is_empty() {
+                    entry.name
+                } else {
+                    format!("{path}/{}", entry.name)
+                },
+                is_dir: entry.is_dir,
+                size: entry.size,
+                modified: entry.modified,
+            })
+            .collect(),
+    })
+}
+
 #[tauri::command]
 pub async fn download_file(app: AppHandle, id: String, path: String) -> Result<String> {
     let worker = app.clone();
@@ -807,25 +918,18 @@ pub async fn download_file(app: AppHandle, id: String, path: String) -> Result<S
 
 fn download_file_inner(app: &AppHandle, id: String, path: String) -> Result<String> {
     let state = app.state::<crate::AppState>();
-    let engine_path = require_engine(&state)?;
     let account = account_of(&state, &id)?;
     let path = clean_remote_path(&path)?;
     if path.is_empty() {
         return Err(AppError::from("Choose a file to download."));
     }
+    let destination = download_destination(app, &account, &path)?;
 
-    let segments: Vec<&str> = path.split('/').collect();
-    let name = segments.last().copied().unwrap_or("");
-    let downloads = app
-        .path()
-        .download_dir()
-        .map_err(|_| AppError::from("Could not find your Downloads folder."))?;
-    let mut folder = downloads.join("LocalDrive").join(safe_component(&account.id));
-    for segment in &segments[..segments.len().saturating_sub(1)] {
-        folder.push(safe_component(segment));
+    if account.provider == "mediafire" {
+        return download_mediafire(app, &account, &path, destination);
     }
-    std::fs::create_dir_all(&folder)?;
-    let destination = folder.join(safe_component(name));
+
+    let engine_path = require_engine(&state)?;
 
     let output = engine::run(
         &engine_path,
@@ -855,6 +959,38 @@ fn download_file_inner(app: &AppHandle, id: String, path: String) -> Result<Stri
     Ok(destination.to_string_lossy().to_string())
 }
 
+fn download_destination(app: &AppHandle, account: &Account, path: &str) -> Result<PathBuf> {
+    let segments: Vec<&str> = path.split('/').collect();
+    let name = segments.last().copied().unwrap_or("");
+    let downloads = app
+        .path()
+        .download_dir()
+        .map_err(|_| AppError::from("Could not find your Downloads folder."))?;
+    let mut folder = downloads.join("LocalDrive").join(safe_component(&account.id));
+    for segment in &segments[..segments.len().saturating_sub(1)] {
+        folder.push(safe_component(segment));
+    }
+    std::fs::create_dir_all(&folder)?;
+    Ok(folder.join(safe_component(name)))
+}
+
+fn download_mediafire(
+    app: &AppHandle,
+    account: &Account,
+    path: &str,
+    destination: PathBuf,
+) -> Result<String> {
+    with_mediafire(app, &account.id, |client| {
+        let url = client.download_url(path)?;
+        client.download_to(&url, &destination)
+    })?;
+    let _ = Command::new("explorer.exe")
+        .arg(&destination)
+        .stdin(std::process::Stdio::null())
+        .spawn();
+    Ok(destination.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 pub async fn upload_files(
     app: AppHandle,
@@ -880,9 +1016,14 @@ fn upload_files_inner(
     }
 
     let state = app.state::<crate::AppState>();
-    let engine_path = require_engine(&state)?;
     let account = account_of(&state, &id)?;
     let path = clean_remote_path(&path)?;
+
+    if account.provider == "mediafire" {
+        return upload_mediafire(app, &account, &path, files);
+    }
+
+    let engine_path = require_engine(&state)?;
 
     let mut summary = UploadSummary {
         uploaded: 0,
@@ -939,6 +1080,43 @@ fn upload_files_inner(
     Ok(summary)
 }
 
+fn upload_mediafire(
+    app: &AppHandle,
+    account: &Account,
+    path: &str,
+    files: Vec<String>,
+) -> Result<UploadSummary> {
+    let mut summary = UploadSummary {
+        uploaded: 0,
+        failed: Vec::new(),
+    };
+
+    for raw in files {
+        let source = PathBuf::from(&raw);
+        let Some(name) = source.file_name().and_then(|name| name.to_str()).map(str::to_string) else {
+            summary.failed.push(raw);
+            continue;
+        };
+        if !source.is_file() {
+            summary.failed.push(name);
+            continue;
+        }
+        match with_mediafire(app, &account.id, |client| client.upload(path, &source, &name)) {
+            Ok(()) => summary.uploaded += 1,
+            Err(error) => summary.failed.push(format!("{name}: {}", error.0)),
+        }
+    }
+
+    if summary.uploaded == 0 && !summary.failed.is_empty() {
+        return Err(AppError(format!(
+            "Upload failed. {}",
+            summary.failed.first().cloned().unwrap_or_default()
+        )));
+    }
+
+    Ok(summary)
+}
+
 #[tauri::command]
 pub async fn search_all(app: AppHandle, query: String) -> Result<Vec<SearchGroup>> {
     let worker = app.clone();
@@ -973,7 +1151,7 @@ fn search_all_inner(app: &AppHandle, query: String) -> Result<Vec<SearchGroup>> 
                 let Some(account) = accounts.get(index) else {
                     break;
                 };
-                let group = search_account(&engine_path, &config, account, &query);
+                let group = search_account(app, &engine_path, &config, account, &query);
                 results
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -990,6 +1168,7 @@ fn search_all_inner(app: &AppHandle, query: String) -> Result<Vec<SearchGroup>> 
 }
 
 fn search_account(
+    app: &AppHandle,
     engine_path: &Path,
     config: &Path,
     account: &Account,
@@ -1002,6 +1181,26 @@ fn search_account(
         error: None,
         truncated: false,
     };
+
+    if account.provider == "mediafire" {
+        match with_mediafire(app, &account.id, |client| client.search(query)) {
+            Ok(hits) => {
+                group.hits = hits
+                    .into_iter()
+                    .map(|hit| SearchHit {
+                        account_id: account.id.clone(),
+                        label: account.label.clone(),
+                        provider: account.provider.clone(),
+                        path: hit.name.clone(),
+                        name: hit.name,
+                        size: hit.size,
+                    })
+                    .collect();
+            }
+            Err(error) => group.error = Some(error.0),
+        }
+        return group;
+    }
 
     let output = engine::run(
         engine_path,
@@ -1099,6 +1298,11 @@ pub async fn mount_account(app: AppHandle, id: String, drive: String) -> Result<
 
 fn mount_inner(app: &AppHandle, id: String, drive: String) -> Result<Status> {
     let state = app.state::<crate::AppState>();
+    if account_of(&state, &id)?.provider == "mediafire" {
+        return Err(AppError::from(
+            "MediaFire works inside the dashboard. It has no WebDAV access, so it cannot become a drive letter.",
+        ));
+    }
     let engine_path = require_engine(&state)?;
     let drive = mounts::normalize_drive(&drive)?;
 
@@ -1184,7 +1388,7 @@ pub async fn remove_account(app: AppHandle, id: String) -> Result<Status> {
 
 fn remove_inner(app: &AppHandle, id: String) -> Result<Status> {
     let state = app.state::<crate::AppState>();
-    let engine_path = require_engine(&state)?;
+    let account = account_of(&state, &id)?;
 
     {
         let store = lock(&state.store);
@@ -1193,11 +1397,14 @@ fn remove_inner(app: &AppHandle, id: String) -> Result<Status> {
         }
     }
 
-    let exists = engine::remote_types(&engine_path, &state.config)
-        .map(|remotes| remotes.contains_key(&id))
-        .unwrap_or(true);
-    if exists {
-        engine::delete_remote(&engine_path, &state.config, &id)?;
+    if account.provider != "mediafire" {
+        let engine_path = require_engine(&state)?;
+        let exists = engine::remote_types(&engine_path, &state.config)
+            .map(|remotes| remotes.contains_key(&id))
+            .unwrap_or(true);
+        if exists {
+            engine::delete_remote(&engine_path, &state.config, &id)?;
+        }
     }
 
     {

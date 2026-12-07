@@ -11,6 +11,7 @@ interface AddStorageDialogProps {
   onOAuth: (provider: OAuthProvider) => void;
   onMega: () => void;
   onTerabox: () => void;
+  onMediaFire: () => void;
   onBucket: (mode: "s3" | "b2") => void;
 }
 
@@ -41,6 +42,7 @@ export function AddStorageDialog({
   onOAuth,
   onMega,
   onTerabox,
+  onMediaFire,
   onBucket,
 }: AddStorageDialogProps) {
   const [query, setQuery] = useState("");
@@ -100,6 +102,15 @@ export function AddStorageDialog({
               onClick={onTerabox}
             />
           )}
+          {match("mediafire") && (
+            <ProviderCard
+              icon={Flame}
+              tone="amber"
+              name="MediaFire"
+              description="Email and password. Dashboard only."
+              onClick={onMediaFire}
+            />
+          )}
           {match("s3 r2 object bucket") && (
             <ProviderCard
               icon={Boxes}
@@ -119,10 +130,6 @@ export function AddStorageDialog({
             />
           )}
         </div>
-      </div>
-      <div className="dialog-foot">
-        MediaFire is not listed because rclone, the engine behind LocalDrive, has no MediaFire
-        backend.
       </div>
     </Modal>
   );

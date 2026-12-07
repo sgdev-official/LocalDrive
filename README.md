@@ -1,17 +1,19 @@
 # LocalDrive
 
-Mount Google Drive, Dropbox, OneDrive, Box, pCloud, Yandex Disk, MEGA, TeraBox, any S3/R2
-bucket, and Backblaze B2 as normal Windows drives — or use them from a clean dashboard without
-mounting anything.
+Mount Google Drive, Dropbox, OneDrive, Box, pCloud, Yandex Disk, MEGA, TeraBox, MediaFire, any
+S3/R2 bucket, and Backblaze B2 as normal Windows drives — or use them from a clean dashboard without
+mounting anything. MediaFire and TeraBox are dashboard-first; MediaFire cannot become a drive letter.
 
 LocalDrive is a Tauri app: a Rust backend, a React interface, and a bundled [rclone](https://rclone.org/)
 engine. Drives run as detached rclone processes, so they stay mounted after you close the window.
 
-> **Status:** early build, Windows 10/11 x64. All listed providers are wired through rclone.
+> **Status:** early build, Windows 10/11 x64. Ten providers are wired through rclone; MediaFire talks
+> to its own API directly because rclone has no MediaFire backend.
 
 ## What it does
 
-- Mounts any number of accounts from ten connectors, each on its own drive letter.
+- Mounts any number of accounts from eleven connectors, each on its own drive letter (MediaFire is
+  dashboard-only).
 - A dashboard that browses every account inside the app, even when nothing is mounted: folders,
   file sizes, dates, downloads, and uploads into the folder you are viewing.
 - Searches file names across every connected account at once — including TeraBox, which has no
@@ -61,7 +63,7 @@ Verify a downloaded installer:
 
 ```powershell
 Get-Content .\sha256.txt
-Get-FileHash .\LocalDrive_0.3.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\LocalDrive_0.4.0_x64-setup.exe -Algorithm SHA256
 ```
 
 The two hashes must match.
@@ -114,8 +116,15 @@ Buckets appear as top-level folders. For Cloudflare R2, the API token must be al
 buckets; a token locked to a single bucket cannot open the account root. Create the token with
 bucket listing (or use a bucket-wide admin token) if you want the dashboard to show every bucket.
 
-MediaFire is not supported: rclone, the engine LocalDrive is built on, has no MediaFire backend and
-MediaFire exposes no mountable protocol.
+### MediaFire
+
+**Add storage → MediaFire** asks for the account email and password. LocalDrive signs in through
+MediaFire's own Core API, keeps the resulting session token in `state.json`, and never stores the
+password. Browse, download, upload and **Search all** work inside the dashboard.
+
+MediaFire has no WebDAV or filesystem protocol, so it cannot appear as a drive letter; the app says
+so next to the account. Uploads go through MediaFire's single-request upload API and are polled until
+MediaFire finishes processing them.
 
 ### Dashboard, uploads, search and logs
 
@@ -168,6 +177,10 @@ React UI  ──invoke──▶  Rust (Tauri)  ──spawns──▶  rclone mou
   cap is 10 GB per mount.
 - **TeraBox:** community backend, read/write support varies, and the session can expire. The login
   window keeps its own persistent WebView session, so reconnects usually do not need a new password.
+- **MediaFire:** dashboard-only. The session token lasts about two years; if MediaFire invalidates it,
+  connect the account again. Uploads use MediaFire's single-request API, which is safest for ordinary
+  cloud files rather than multi-gigabyte uploads. Search results return only the file name (MediaFire
+  does not include the folder path), so opening a result starts at the account root.
 - **Windows only.** The mount layer is WinFsp.
 
 ## Credits

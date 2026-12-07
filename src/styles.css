@@ -533,6 +533,11 @@ button {
   flex-wrap: wrap;
 }
 
+.mount-note {
+  font-size: 12px;
+  color: var(--faint);
+}
+
 /* ---------- controls ---------- */
 
 .letter-select {

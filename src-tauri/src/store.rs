@@ -10,6 +10,9 @@ pub struct Account {
     pub provider: String,
     pub label: String,
     pub created: u64,
+    /// Present only for providers LocalDrive talks to directly, such as MediaFire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<crate::mediafire::Session>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
