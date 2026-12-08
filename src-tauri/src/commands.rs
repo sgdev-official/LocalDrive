@@ -14,6 +14,7 @@ use crate::mediafire;
 use crate::mounts;
 use crate::oauth;
 use crate::store::{Account, MountRecord};
+use crate::tdrive;
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -172,6 +173,7 @@ fn provider_display(provider: &str) -> &'static str {
         "pcloud" => "pCloud",
         "yandex" => "Yandex Disk",
         "mediafire" => "MediaFire",
+        "tdrive" => "T-Drive",
         "s3" => "S3 storage",
         "b2" => "Backblaze B2",
         _ => "Cloud storage",
@@ -251,7 +253,9 @@ pub fn status_inner(app: &AppHandle) -> Result<Status> {
 
     if let Some(remotes) = remotes {
         store.accounts.retain(|account| {
-            account.provider == "mediafire" || remotes.get(&account.id) == Some(&account.provider)
+            account.provider == "mediafire"
+                || account.provider == "tdrive"
+                || remotes.get(&account.id) == Some(&account.provider)
         });
     }
 
@@ -364,6 +368,7 @@ fn add_oauth_inner(app: &AppHandle, provider: String, label: String) -> Result<S
             label,
             created: now(),
             session: None,
+            tdrive: None,
         });
         store.save(&state.store_path)?;
     }
@@ -551,6 +556,7 @@ fn register_keyed_remote(
             label,
             created: now(),
             session: None,
+            tdrive: None,
         });
         store.save(&state.store_path)?;
     }
@@ -597,10 +603,160 @@ fn add_mediafire_inner(
             label,
             created: now(),
             session: Some(client.session().clone()),
+            tdrive: None,
         });
         store.save(&state.store_path)?;
     }
     status_inner(app)
+}
+
+fn tdrive_index_path(state: &crate::AppState, id: &str) -> PathBuf {
+    let root = state
+        .store_path
+        .parent()
+        .map(|parent| parent.join("tdrive"))
+        .unwrap_or_else(|| PathBuf::from("tdrive"));
+    root.join(format!("{id}.sqlite"))
+}
+
+fn tdrive_client(account: &Account) -> Result<tdrive::Client> {
+    let config = account
+        .tdrive
+        .clone()
+        .ok_or_else(|| AppError::from("Reconnect this T-Drive account."))?;
+    tdrive::Client::new(config)
+}
+
+/// T-Drive keeps every stored path lower-case.
+fn tdrive_path(input: &str) -> Result<String> {
+    Ok(clean_remote_path(input)?.to_lowercase())
+}
+
+fn tdrive_work(index_path: &Path) -> PathBuf {
+    index_path.with_extension(format!("{}.tmp", now()))
+}
+
+#[tauri::command]
+pub async fn add_tdrive(
+    app: AppHandle,
+    bot_token: String,
+    chat_id: String,
+    label: String,
+) -> Result<Status> {
+    let worker = app.clone();
+    offload(move || add_tdrive_inner(&worker, bot_token, chat_id, label)).await
+}
+
+fn add_tdrive_inner(
+    app: &AppHandle,
+    bot_token: String,
+    chat_id: String,
+    label: String,
+) -> Result<Status> {
+    let bot_token = bot_token.trim().to_string();
+    if bot_token.is_empty() || !bot_token.contains(':') || bot_token.len() > 200 {
+        return Err(AppError::from("Paste the bot token from @BotFather."));
+    }
+    let chat_id = chat_id.trim().to_string();
+    let numeric = chat_id.trim_start_matches('-');
+    if numeric.is_empty() || !numeric.chars().all(|character| character.is_ascii_digit()) {
+        return Err(AppError::from(
+            "Enter the numeric chat ID. Send /start to the bot, then copy the ID from @userinfobot.",
+        ));
+    }
+
+    let config = tdrive::Config {
+        bot_token,
+        chat_id,
+        key: tdrive::new_key(),
+    };
+    let client = tdrive::Client::new(config.clone())?;
+    client.get_me()?;
+    client.get_chat()?;
+
+    let state = app.state::<crate::AppState>();
+    let name = next_local_name(&state, "tdrive");
+    let index_path = tdrive_index_path(&state, &name);
+    let index = tdrive::Index::open(&index_path)?;
+    let work = tdrive_work(&index_path);
+
+    // A chat that already holds a manifest is restored before it is re-pinned.
+    let _ = tdrive::rebuild(&index, &client, &work);
+    tdrive::sync_manifest(&index, &client, &work)?;
+
+    let label = clean_label(&label, fallback_label("tdrive", &name));
+    {
+        let mut store = lock(&state.store);
+        store.accounts.push(Account {
+            id: name,
+            provider: "tdrive".into(),
+            label,
+            created: now(),
+            session: None,
+            tdrive: Some(config),
+        });
+        store.save(&state.store_path)?;
+    }
+    status_inner(app)
+}
+
+#[tauri::command]
+pub async fn create_folder(app: AppHandle, id: String, path: String) -> Result<()> {
+    let worker = app.clone();
+    offload(move || create_folder_inner(&worker, id, path)).await
+}
+
+fn create_folder_inner(app: &AppHandle, id: String, path: String) -> Result<()> {
+    let state = app.state::<crate::AppState>();
+    let account = account_of(&state, &id)?;
+    if account.provider != "tdrive" {
+        return Err(AppError::from(
+            "New folders are currently supported for T-Drive only.",
+        ));
+    }
+    let path = tdrive_path(&path)?;
+    if path.is_empty() {
+        return Err(AppError::from("Enter a folder name."));
+    }
+    let name = tdrive::file_name(&path);
+    let marker = format!("{path}/{name}.keep");
+
+    let index_path = tdrive_index_path(&state, &id);
+    let index = tdrive::Index::open(&index_path)?;
+    if index.get(&path)?.is_some() {
+        return Err(AppError::from("A file with that name already exists in this folder."));
+    }
+    if index.get(&marker)?.is_some() {
+        return Ok(());
+    }
+    index.insert(&tdrive::Record {
+        path: marker,
+        flags: tdrive::FLAG_KEEP,
+        size: 0,
+        mtime: now(),
+        chunks: Vec::new(),
+    })?;
+
+    let client = tdrive_client(&account)?;
+    tdrive::sync_manifest(&index, &client, &tdrive_work(&index_path))
+}
+
+#[tauri::command]
+pub async fn rebuild_tdrive(app: AppHandle, id: String) -> Result<usize> {
+    let worker = app.clone();
+    offload(move || rebuild_tdrive_inner(&worker, id)).await
+}
+
+fn rebuild_tdrive_inner(app: &AppHandle, id: String) -> Result<usize> {
+    let state = app.state::<crate::AppState>();
+    let account = account_of(&state, &id)?;
+    if account.provider != "tdrive" {
+        return Err(AppError::from("That account is not a T-Drive."));
+    }
+    let index_path = tdrive_index_path(&state, &id);
+    let index = tdrive::Index::open(&index_path)?;
+    let client = tdrive_client(&account)?;
+    tdrive::rebuild(&index, &client, &tdrive_work(&index_path))
 }
 
 fn next_local_name(state: &crate::AppState, prefix: &str) -> String {
@@ -699,6 +855,7 @@ fn register_terabox(app: &AppHandle, cookie: String, label: String) -> Result<St
             label,
             created: now(),
             session: None,
+            tdrive: None,
         });
         store.save(&state.store_path)?;
     }
@@ -829,6 +986,9 @@ fn list_dir_inner(app: &AppHandle, id: String, path: String) -> Result<BrowseLis
     if account.provider == "mediafire" {
         return list_mediafire(app, &id, &path);
     }
+    if account.provider == "tdrive" {
+        return list_tdrive(app, &id, &path.to_lowercase());
+    }
 
     let engine_path = require_engine(&state)?;
 
@@ -910,6 +1070,90 @@ fn list_mediafire(app: &AppHandle, id: &str, path: &str) -> Result<BrowseListing
     })
 }
 
+fn list_tdrive(app: &AppHandle, id: &str, path: &str) -> Result<BrowseListing> {
+    let state = app.state::<crate::AppState>();
+    let index = tdrive::Index::open(&tdrive_index_path(&state, id))?;
+    let records = index.under(path)?;
+    Ok(BrowseListing {
+        path: path.to_string(),
+        entries: derive_entries(path, records),
+    })
+}
+
+/// Turns flat records into one folder level. `*.keep` markers are hidden and
+/// shown as the folder they mark; a folder's own marker is not a child.
+fn derive_entries(path: &str, records: Vec<tdrive::Record>) -> Vec<BrowseEntry> {
+    let prefix = if path.is_empty() {
+        String::new()
+    } else {
+        format!("{path}/")
+    };
+    let base_name = tdrive::file_name(path);
+
+    let mut folders: BTreeMap<String, BrowseEntry> = BTreeMap::new();
+    let mut files = Vec::new();
+
+    for record in records {
+        let Some(rest) = record.path.strip_prefix(&prefix) else {
+            continue;
+        };
+        if rest.is_empty() {
+            continue;
+        }
+        if let Some((head, _)) = rest.split_once('/') {
+            let folder_path = if path.is_empty() {
+                head.to_string()
+            } else {
+                format!("{path}/{head}")
+            };
+            folders.entry(head.to_string()).or_insert(BrowseEntry {
+                name: head.to_string(),
+                path: folder_path,
+                is_dir: true,
+                size: 0,
+                modified: String::new(),
+            });
+            continue;
+        }
+        if record.flags & tdrive::FLAG_KEEP != 0 {
+            let stem = rest.strip_suffix(".keep").unwrap_or(rest);
+            if stem == base_name {
+                continue;
+            }
+            let folder_path = if path.is_empty() {
+                stem.to_string()
+            } else {
+                format!("{path}/{stem}")
+            };
+            folders.entry(stem.to_string()).or_insert(BrowseEntry {
+                name: stem.to_string(),
+                path: folder_path,
+                is_dir: true,
+                size: 0,
+                modified: String::new(),
+            });
+            continue;
+        }
+        files.push(BrowseEntry {
+            name: rest.to_string(),
+            path: record.path,
+            is_dir: false,
+            size: record.size as i64,
+            modified: String::new(),
+        });
+    }
+
+    let mut entries: Vec<BrowseEntry> = folders.into_values().collect();
+    entries.extend(files);
+    entries.sort_by(|left, right| {
+        right
+            .is_dir
+            .cmp(&left.is_dir)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    entries
+}
+
 #[tauri::command]
 pub async fn download_file(app: AppHandle, id: String, path: String) -> Result<String> {
     let worker = app.clone();
@@ -920,6 +1164,11 @@ fn download_file_inner(app: &AppHandle, id: String, path: String) -> Result<Stri
     let state = app.state::<crate::AppState>();
     let account = account_of(&state, &id)?;
     let path = clean_remote_path(&path)?;
+    let path = if account.provider == "tdrive" {
+        path.to_lowercase()
+    } else {
+        path
+    };
     if path.is_empty() {
         return Err(AppError::from("Choose a file to download."));
     }
@@ -927,6 +1176,9 @@ fn download_file_inner(app: &AppHandle, id: String, path: String) -> Result<Stri
 
     if account.provider == "mediafire" {
         return download_mediafire(app, &account, &path, destination);
+    }
+    if account.provider == "tdrive" {
+        return download_tdrive(app, &account, &path, destination);
     }
 
     let engine_path = require_engine(&state)?;
@@ -991,6 +1243,28 @@ fn download_mediafire(
     Ok(destination.to_string_lossy().to_string())
 }
 
+fn download_tdrive(
+    app: &AppHandle,
+    account: &Account,
+    path: &str,
+    destination: PathBuf,
+) -> Result<String> {
+    let state = app.state::<crate::AppState>();
+    let index = tdrive::Index::open(&tdrive_index_path(&state, &account.id))?;
+    let client = tdrive_client(account)?;
+    let config = account
+        .tdrive
+        .as_ref()
+        .ok_or_else(|| AppError::from("Reconnect this T-Drive account."))?;
+    let key = tdrive::cipher(&config.key)?;
+    tdrive::download(&index, &client, &key, path, &destination)?;
+    let _ = Command::new("explorer.exe")
+        .arg(&destination)
+        .stdin(std::process::Stdio::null())
+        .spawn();
+    Ok(destination.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 pub async fn upload_files(
     app: AppHandle,
@@ -1021,6 +1295,9 @@ fn upload_files_inner(
 
     if account.provider == "mediafire" {
         return upload_mediafire(app, &account, &path, files);
+    }
+    if account.provider == "tdrive" {
+        return upload_tdrive(app, &account, &path.to_lowercase(), files);
     }
 
     let engine_path = require_engine(&state)?;
@@ -1117,6 +1394,58 @@ fn upload_mediafire(
     Ok(summary)
 }
 
+fn upload_tdrive(
+    app: &AppHandle,
+    account: &Account,
+    folder: &str,
+    files: Vec<String>,
+) -> Result<UploadSummary> {
+    let state = app.state::<crate::AppState>();
+    let index_path = tdrive_index_path(&state, &account.id);
+    let index = tdrive::Index::open(&index_path)?;
+    let client = tdrive_client(account)?;
+    let config = account
+        .tdrive
+        .as_ref()
+        .ok_or_else(|| AppError::from("Reconnect this T-Drive account."))?;
+    let key = tdrive::cipher(&config.key)?;
+
+    let mut summary = UploadSummary {
+        uploaded: 0,
+        failed: Vec::new(),
+    };
+
+    for raw in files {
+        let source = PathBuf::from(&raw);
+        if !source.is_file() {
+            summary.failed.push(raw);
+            continue;
+        }
+        match tdrive::upload(&index, &client, &key, folder, &source) {
+            Ok(_) => summary.uploaded += 1,
+            Err(error) => {
+                let name = source
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(&raw);
+                summary.failed.push(format!("{name}: {}", error.0));
+            }
+        }
+    }
+
+    if summary.uploaded > 0 {
+        tdrive::sync_manifest(&index, &client, &tdrive_work(&index_path))?;
+    }
+    if summary.uploaded == 0 && !summary.failed.is_empty() {
+        return Err(AppError(format!(
+            "Upload failed. {}",
+            summary.failed.first().cloned().unwrap_or_default()
+        )));
+    }
+
+    Ok(summary)
+}
+
 #[tauri::command]
 pub async fn search_all(app: AppHandle, query: String) -> Result<Vec<SearchGroup>> {
     let worker = app.clone();
@@ -1181,6 +1510,31 @@ fn search_account(
         error: None,
         truncated: false,
     };
+
+    if account.provider == "tdrive" {
+        match (|| -> Result<Vec<tdrive::Record>> {
+            let state = app.state::<crate::AppState>();
+            let index = tdrive::Index::open(&tdrive_index_path(&state, &account.id))?;
+            index.search(&query.to_lowercase(), 100)
+        })() {
+            Ok(records) => {
+                group.truncated = records.len() >= 100;
+                group.hits = records
+                    .into_iter()
+                    .map(|record| SearchHit {
+                        account_id: account.id.clone(),
+                        label: account.label.clone(),
+                        provider: account.provider.clone(),
+                        name: tdrive::file_name(&record.path).to_string(),
+                        path: record.path,
+                        size: record.size as i64,
+                    })
+                    .collect();
+            }
+            Err(error) => group.error = Some(error.0),
+        }
+        return group;
+    }
 
     if account.provider == "mediafire" {
         match with_mediafire(app, &account.id, |client| client.search(query)) {
@@ -1298,9 +1652,15 @@ pub async fn mount_account(app: AppHandle, id: String, drive: String) -> Result<
 
 fn mount_inner(app: &AppHandle, id: String, drive: String) -> Result<Status> {
     let state = app.state::<crate::AppState>();
-    if account_of(&state, &id)?.provider == "mediafire" {
+    let provider = account_of(&state, &id)?.provider;
+    if provider == "mediafire" {
         return Err(AppError::from(
             "MediaFire works inside the dashboard. It has no WebDAV access, so it cannot become a drive letter.",
+        ));
+    }
+    if provider == "tdrive" {
+        return Err(AppError::from(
+            "T-Drive stores encrypted chunks in Telegram, so it stays inside the dashboard instead of a drive letter.",
         ));
     }
     let engine_path = require_engine(&state)?;
@@ -1397,7 +1757,7 @@ fn remove_inner(app: &AppHandle, id: String) -> Result<Status> {
         }
     }
 
-    if account.provider != "mediafire" {
+    if !matches!(account.provider.as_str(), "mediafire" | "tdrive") {
         let engine_path = require_engine(&state)?;
         let exists = engine::remote_types(&engine_path, &state.config)
             .map(|remotes| remotes.contains_key(&id))
@@ -1405,6 +1765,13 @@ fn remove_inner(app: &AppHandle, id: String) -> Result<Status> {
         if exists {
             engine::delete_remote(&engine_path, &state.config, &id)?;
         }
+    }
+
+    if account.provider == "tdrive" {
+        let index_path = tdrive_index_path(&state, &id);
+        let _ = std::fs::remove_file(&index_path);
+        let _ = std::fs::remove_file(format!("{}-wal", index_path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", index_path.display()));
     }
 
     {
@@ -1467,5 +1834,36 @@ mod tests {
     fn download_names_are_safe() {
         assert_eq!(safe_component("report:final?.txt"), "report_final_.txt");
         assert_eq!(safe_component("..."), "_");
+    }
+
+    #[test]
+    fn keep_markers_become_folders_and_hide_themselves() {
+        let record = |path: &str, flags: u16| tdrive::Record {
+            path: path.into(),
+            flags,
+            size: if flags & tdrive::FLAG_KEEP != 0 { 0 } else { 12 },
+            mtime: 0,
+            chunks: Vec::new(),
+        };
+        let records = vec![
+            record("aloo/aloo.keep", tdrive::FLAG_KEEP),
+            record("aloo/potol/potol.keep", tdrive::FLAG_KEEP),
+            record("aloo/data.bin", tdrive::FLAG_ENCRYPTED),
+        ];
+
+        let root = derive_entries("", records.clone());
+        assert_eq!(root.len(), 1);
+        assert_eq!(root[0].name, "aloo");
+        assert!(root[0].is_dir);
+
+        let aloo = derive_entries("aloo", records.clone());
+        assert_eq!(
+            aloo.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(),
+            vec!["potol", "data.bin"]
+        );
+        assert!(aloo[0].is_dir);
+        assert!(!aloo[1].is_dir);
+
+        assert!(derive_entries("aloo/potol", records).iter().all(|entry| !entry.is_dir));
     }
 }

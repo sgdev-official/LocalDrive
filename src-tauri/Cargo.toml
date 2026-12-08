@@ -1,6 +1,6 @@
 [package]
 name = "localdrive"
-version = "0.4.0"
+version = "0.5.0"
 description = "Mount cloud storage as a Windows drive"
 authors = ["LocalDrive"]
 edition = "2021"
@@ -21,6 +21,9 @@ base64 = "0.22"
 ureq = "2"
 sha1 = "0.10"
 md-5 = "0.10"
+rusqlite = { version = "0.32", features = ["bundled"] }
+chacha20poly1305 = "0.10"
+rand = "0.8"
 
 [profile.release]
 lto = true

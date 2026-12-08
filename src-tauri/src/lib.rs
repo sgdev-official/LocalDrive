@@ -5,6 +5,7 @@ mod mediafire;
 mod mounts;
 mod oauth;
 mod store;
+mod tdrive;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -61,6 +62,9 @@ pub fn run() {
             commands::add_b2,
             commands::add_mediafire,
             commands::add_terabox,
+            commands::add_tdrive,
+            commands::create_folder,
+            commands::rebuild_tdrive,
             commands::open_terabox_login,
             commands::connect_terabox,
             commands::close_terabox_login,

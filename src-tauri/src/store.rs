@@ -13,6 +13,8 @@ pub struct Account {
     /// Present only for providers LocalDrive talks to directly, such as MediaFire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<crate::mediafire::Session>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tdrive: Option<crate::tdrive::Config>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

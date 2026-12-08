@@ -8,6 +8,7 @@ export type Provider =
   | "mega"
   | "terabox"
   | "mediafire"
+  | "tdrive"
   | "s3"
   | "b2";
 
@@ -23,6 +24,7 @@ export const PROVIDER_NAMES: Record<Provider, string> = {
   mega: "MEGA",
   terabox: "TeraBox",
   mediafire: "MediaFire",
+  tdrive: "T-Drive",
   s3: "S3 / R2 bucket",
   b2: "Backblaze B2",
 };

@@ -5,8 +5,10 @@ import {
   File as FileIcon,
   Folder,
   FolderOpen,
+  FolderPlus,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Upload,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -44,6 +46,8 @@ export function FileBrowser({ account, focusPath, focusNonce, onNotify }: FileBr
   const [entries, setEntries] = useState<BrowseEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [folderBusy, setFolderBusy] = useState(false);
+  const [rebuildBusy, setRebuildBusy] = useState(false);
   const [error, setError] = useState("");
   const [busyPath, setBusyPath] = useState("");
   const request = useRef(0);
@@ -123,6 +127,37 @@ export function FileBrowser({ account, focusPath, focusNonce, onNotify }: FileBr
 
   const segments = path ? path.split("/") : [];
 
+  const newFolder = async () => {
+    const name = window.prompt("New folder name");
+    if (!name || !name.trim()) return;
+    setFolderBusy(true);
+    setError("");
+    try {
+      const target = path ? `${path}/${name.trim()}` : name.trim();
+      await api.createFolder(account.id, target);
+      await load(path);
+      onNotify("ok", `Created ${name.trim()}`);
+    } catch (failure) {
+      setError(describeError(failure));
+    } finally {
+      setFolderBusy(false);
+    }
+  };
+
+  const rebuild = async () => {
+    setRebuildBusy(true);
+    setError("");
+    try {
+      const count = await api.rebuildTDrive(account.id);
+      await load(path);
+      onNotify("ok", `Rebuilt the index from Telegram (${count} entries)`);
+    } catch (failure) {
+      setError(describeError(failure));
+    } finally {
+      setRebuildBusy(false);
+    }
+  };
+
   return (
     <section className="file-panel">
       <div className="file-toolbar">
@@ -166,6 +201,30 @@ export function FileBrowser({ account, focusPath, focusNonce, onNotify }: FileBr
         >
           <RefreshCw size={15} className={loading ? "spin" : undefined} />
         </button>
+        {account.provider === "tdrive" && (
+          <>
+            <button
+              type="button"
+              className="icon-btn subtle"
+              onClick={() => void newFolder()}
+              disabled={loading || folderBusy}
+              title="New folder"
+              aria-label="New folder"
+            >
+              {folderBusy ? <Loader2 size={15} className="spin" /> : <FolderPlus size={15} />}
+            </button>
+            <button
+              type="button"
+              className="icon-btn subtle"
+              onClick={() => void rebuild()}
+              disabled={loading || rebuildBusy}
+              title="Rebuild the index from the pinned Telegram manifest"
+              aria-label="Rebuild T-Drive index"
+            >
+              {rebuildBusy ? <Loader2 size={15} className="spin" /> : <RotateCcw size={15} />}
+            </button>
+          </>
+        )}
         <button
           type="button"
           className="btn btn-primary"

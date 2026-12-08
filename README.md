@@ -1,19 +1,20 @@
 # LocalDrive
 
-Mount Google Drive, Dropbox, OneDrive, Box, pCloud, Yandex Disk, MEGA, TeraBox, MediaFire, any
-S3/R2 bucket, and Backblaze B2 as normal Windows drives — or use them from a clean dashboard without
-mounting anything. MediaFire and TeraBox are dashboard-first; MediaFire cannot become a drive letter.
+Mount Google Drive, Dropbox, OneDrive, Box, pCloud, Yandex Disk, MEGA, TeraBox, MediaFire, T-Drive,
+any S3/R2 bucket, and Backblaze B2 as normal Windows drives — or use them from a clean dashboard
+without mounting anything. MediaFire and T-Drive are dashboard-first; neither can become a drive
+letter.
 
 LocalDrive is a Tauri app: a Rust backend, a React interface, and a bundled [rclone](https://rclone.org/)
 engine. Drives run as detached rclone processes, so they stay mounted after you close the window.
 
-> **Status:** early build, Windows 10/11 x64. Ten providers are wired through rclone; MediaFire talks
-> to its own API directly because rclone has no MediaFire backend.
+> **Status:** early build, Windows 10/11 x64. Ten providers are wired through rclone; MediaFire and
+> T-Drive talk to their own APIs directly because rclone has no backend for either.
 
 ## What it does
 
-- Mounts any number of accounts from eleven connectors, each on its own drive letter (MediaFire is
-  dashboard-only).
+- Mounts any number of accounts from twelve connectors, each on its own drive letter (MediaFire and
+  T-Drive are dashboard-only).
 - A dashboard that browses every account inside the app, even when nothing is mounted: folders,
   file sizes, dates, downloads, and uploads into the folder you are viewing.
 - Searches file names across every connected account at once — including TeraBox, which has no
@@ -63,7 +64,7 @@ Verify a downloaded installer:
 
 ```powershell
 Get-Content .\sha256.txt
-Get-FileHash .\LocalDrive_0.4.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\LocalDrive_0.5.0_x64-setup.exe -Algorithm SHA256
 ```
 
 The two hashes must match.
@@ -126,6 +127,25 @@ MediaFire has no WebDAV or filesystem protocol, so it cannot appear as a drive l
 so next to the account. Uploads go through MediaFire's single-request upload API and are polled until
 MediaFire finishes processing them.
 
+### T-Drive (Telegram)
+
+**Add storage → T-Drive** turns a Telegram chat into a virtual drive. Create a bot with
+[@BotFather](https://t.me/BotFather), send it `/start` (or add it to a private channel as an
+administrator), then paste the bot token and the numeric chat ID. A channel is the better choice:
+the bot pins a manifest there, which is what lets the app rebuild a lost local index.
+
+- Files are split into 256 KB chunks and encrypted on this PC with XChaCha20-Poly1305 before upload.
+  Telegram stores only ciphertext.
+- Paths are stored in lower case. Empty folders are represented by `folder.keep` markers, which the
+  dashboard hides and shows as folders.
+- The file index is SQLite with WAL and a 2 MB page cache, so a large drive never has to fit in RAM.
+- **New folder** and **Rebuild index** (the circular arrow) appear for T-Drive accounts. Rebuild
+  downloads the pinned manifest from Telegram and repopulates the local index.
+- T-Drive has no WebDAV, so it stays inside the dashboard and cannot become a drive letter.
+
+The encryption key lives in `state.json`. Back it up with that file: without the key, chunks already
+in Telegram cannot be decrypted, even though the index itself can be rebuilt.
+
 ### Dashboard, uploads, search and logs
 
 - The dashboard lists folders with size and modified date. Opening a file downloads it to
@@ -154,6 +174,8 @@ React UI  ──invoke──▶  Rust (Tauri)  ──spawns──▶  rclone mou
 
 - Accounts live in `%APPDATA%\com.sgdev.localdrive\rclone.conf`.
 - Mount records live in `state.json` next to it.
+- T-Drive indexes live in `%APPDATA%\com.sgdev.localdrive\tdrive\*.sqlite`. Each record is also
+  written to a pinned manifest document in the Telegram chat, so the index can be rebuilt there.
 - Each mount gets a random local control port, user and password. The UI checks `core/pid` to
   confirm a mount is alive and calls `core/quit` to unmount cleanly.
 - Mounts are started with `DETACHED_PROCESS | CREATE_NO_WINDOW`, so they do not die with the UI.
@@ -162,12 +184,14 @@ React UI  ──invoke──▶  Rust (Tauri)  ──spawns──▶  rclone mou
 
 - **Memory:** the app's UI is a webview (tens of MB while open). Each mounted drive runs its own
   rclone process (roughly 40–80 MB). Background RAM is not under 1 MB; no rclone-backed mount can be.
+  T-Drive avoids that: it keeps a 2 MB SQLite page cache and streams one 256 KB chunk at a time.
 - **Search:** there is no global search API. LocalDrive lists file names through each backend, four
   accounts at a time, and stops at about 40 seconds and 100 matches per account. Very large drives may
   return partial results.
 - **Tokens, keys and passwords:** `rclone.conf` is plain text on your disk, protected by your Windows
   user profile. It is not separately encrypted. MEGA passwords are obscured by rclone, which is
-  reversible; S3 and B2 keys are stored as given.
+  reversible; S3 and B2 keys are stored as given. T-Drive's bot token and encryption key are also
+  plain text in `state.json`.
 - **Uploads:** files are copied one at a time through rclone, with a 10-minute timeout per file,
   overwriting same-named files in the target folder.
 - **Object storage roots:** R2 and scoped S3 tokens that cannot list buckets will fail when opening
@@ -181,6 +205,10 @@ React UI  ──invoke──▶  Rust (Tauri)  ──spawns──▶  rclone mou
   connect the account again. Uploads use MediaFire's single-request API, which is safest for ordinary
   cloud files rather than multi-gigabyte uploads. Search results return only the file name (MediaFire
   does not include the folder path), so opening a result starts at the account root.
+- **T-Drive:** dashboard-only, and every chunk is a separate Telegram message, so a large file creates
+  many messages and uploads are limited by Telegram's rate limits. Bot downloads are capped by
+  Telegram's 20 MB per-file limit; T-Drive chunks stay well below it. Keep `state.json` safe: it holds
+  the only copy of the encryption key.
 - **Windows only.** The mount layer is WinFsp.
 
 ## Credits

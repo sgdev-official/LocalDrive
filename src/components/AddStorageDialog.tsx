@@ -1,4 +1,4 @@
-import { Box, Boxes, Cloud, Database, Flame, HardDrive, Lock } from "lucide-react";
+import { Box, Boxes, Cloud, Database, Flame, HardDrive, Lock, Send } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { OAuthProvider } from "../lib/types";
 import { PROVIDER_NAMES } from "../lib/types";
@@ -12,6 +12,7 @@ interface AddStorageDialogProps {
   onMega: () => void;
   onTerabox: () => void;
   onMediaFire: () => void;
+  onTDrive: () => void;
   onBucket: (mode: "s3" | "b2") => void;
 }
 
@@ -43,6 +44,7 @@ export function AddStorageDialog({
   onMega,
   onTerabox,
   onMediaFire,
+  onTDrive,
   onBucket,
 }: AddStorageDialogProps) {
   const [query, setQuery] = useState("");
@@ -109,6 +111,15 @@ export function AddStorageDialog({
               name="MediaFire"
               description="Email and password. Dashboard only."
               onClick={onMediaFire}
+            />
+          )}
+          {match("tdrive t-drive telegram") && (
+            <ProviderCard
+              icon={Send}
+              tone="amber"
+              name="T-Drive"
+              description="Telegram-backed drive, encrypted. Dashboard only."
+              onClick={onTDrive}
             />
           )}
           {match("s3 r2 object bucket") && (

@@ -18,6 +18,10 @@ export const api = {
   addTerabox: (cookie: string, label: string) => invoke<Status>("add_terabox", { cookie, label }),
   addMediafire: (email: string, password: string, label: string) =>
     invoke<Status>("add_mediafire", { email, password, label }),
+  addTDrive: (botToken: string, chatId: string, label: string) =>
+    invoke<Status>("add_tdrive", { botToken, chatId, label }),
+  createFolder: (id: string, path: string) => invoke<void>("create_folder", { id, path }),
+  rebuildTDrive: (id: string) => invoke<number>("rebuild_tdrive", { id }),
   addS3: (
     provider: string,
     accessKey: string,
