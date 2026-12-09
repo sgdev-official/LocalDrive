@@ -156,14 +156,20 @@ fn kill(pid: u32) {
     let _ = command.status();
 }
 
-pub fn start(engine: &Path, config: &Path, record: &mut MountRecord, label: &str) -> Result<()> {
+pub fn start(
+    engine: &Path,
+    config: &Path,
+    record: &mut MountRecord,
+    label: &str,
+    remote: &str,
+) -> Result<()> {
     std::fs::create_dir_all(&record.cache_dir)?;
     let log_path = Path::new(&record.cache_dir).join("mount.log");
 
     let mut command = Command::new(engine);
     command
         .arg("mount")
-        .arg(format!("{}:", record.remote))
+        .arg(remote)
         .arg(format!("{}:", record.drive))
         .arg("--config")
         .arg(config)

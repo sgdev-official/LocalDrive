@@ -22,6 +22,9 @@ pub struct MountRecord {
     pub remote: String,
     pub drive: String,
     pub port: u16,
+    /// Loopback WebDAV port for T-Drive mounts; zero for rclone remotes.
+    #[serde(default)]
+    pub bridge_port: u16,
     pub user: String,
     pub pass: String,
     pub pid: u32,

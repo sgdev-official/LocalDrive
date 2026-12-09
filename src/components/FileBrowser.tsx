@@ -9,7 +9,9 @@ import {
   Loader2,
   RefreshCw,
   RotateCcw,
+  Trash2,
   Upload,
+  Wrench,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, describeError } from "../lib/api";
@@ -48,9 +50,11 @@ export function FileBrowser({ account, focusPath, focusNonce, onNotify }: FileBr
   const [uploading, setUploading] = useState(false);
   const [folderBusy, setFolderBusy] = useState(false);
   const [rebuildBusy, setRebuildBusy] = useState(false);
+  const [pruneBusy, setPruneBusy] = useState(false);
   const [error, setError] = useState("");
   const [busyPath, setBusyPath] = useState("");
   const request = useRef(0);
+  const isTDrive = account.provider === "tdrive";
 
   const load = async (nextPath: string) => {
     const ticket = ++request.current;
@@ -158,6 +162,39 @@ export function FileBrowser({ account, focusPath, focusNonce, onNotify }: FileBr
     }
   };
 
+  const prune = async () => {
+    setPruneBusy(true);
+    setError("");
+    try {
+      const summary = await api.pruneTDrive(account.id);
+      await load(path);
+      onNotify(
+        "ok",
+        `Checked ${summary.checked} file${summary.checked === 1 ? "" : "s"}, removed ${summary.removed} ghost${summary.removed === 1 ? "" : "s"}`,
+      );
+    } catch (failure) {
+      setError(describeError(failure));
+    } finally {
+      setPruneBusy(false);
+    }
+  };
+
+  const removeEntry = async (entry: BrowseEntry) => {
+    const what = entry.isDir ? "folder and everything inside it" : "file";
+    if (!window.confirm(`Delete the ${what} “${entry.name}” from T-Drive and Telegram?`)) return;
+    setBusyPath(entry.path);
+    setError("");
+    try {
+      await api.deleteTDrive(account.id, entry.path);
+      await load(path);
+      onNotify("ok", `Deleted ${entry.name}`);
+    } catch (failure) {
+      setError(describeError(failure));
+    } finally {
+      setBusyPath("");
+    }
+  };
+
   return (
     <section className="file-panel">
       <div className="file-toolbar">
@@ -223,6 +260,16 @@ export function FileBrowser({ account, focusPath, focusNonce, onNotify }: FileBr
             >
               {rebuildBusy ? <Loader2 size={15} className="spin" /> : <RotateCcw size={15} />}
             </button>
+            <button
+              type="button"
+              className="icon-btn subtle"
+              onClick={() => void prune()}
+              disabled={loading || pruneBusy}
+              title="Remove ghost files whose Telegram messages were deleted by hand"
+              aria-label="Remove ghost files"
+            >
+              {pruneBusy ? <Loader2 size={15} className="spin" /> : <Wrench size={15} />}
+            </button>
           </>
         )}
         <button
@@ -256,22 +303,38 @@ export function FileBrowser({ account, focusPath, focusNonce, onNotify }: FileBr
         )}
         {entries.map((entry) =>
           entry.isDir ? (
-            <button
-              type="button"
-              className="file-row is-folder"
-              key={entry.path}
-              onClick={() => void load(entry.path)}
-            >
-              <span className="file-name">
+            <div className="file-row is-folder" key={entry.path}>
+              <button
+                type="button"
+                className="file-name row-open"
+                onClick={() => void load(entry.path)}
+              >
                 <span className="file-icon folder">
                   <Folder size={17} />
                 </span>
                 <span className="file-label">{entry.name}</span>
-              </span>
+              </button>
               <span className="file-meta">Folder</span>
               <span className="file-meta">{formatDate(entry.modified)}</span>
-              <span />
-            </button>
+              <span className="file-action">
+                {isTDrive && (
+                  <button
+                    type="button"
+                    className="icon-btn subtle"
+                    onClick={() => void removeEntry(entry)}
+                    disabled={busyPath === entry.path}
+                    title="Delete this folder from T-Drive"
+                    aria-label={`Delete ${entry.name}`}
+                  >
+                    {busyPath === entry.path ? (
+                      <Loader2 size={15} className="spin" />
+                    ) : (
+                      <Trash2 size={15} />
+                    )}
+                  </button>
+                )}
+              </span>
+            </div>
           ) : (
             <div className="file-row" key={entry.path}>
               <span className="file-name" title={entry.path}>
@@ -296,6 +359,18 @@ export function FileBrowser({ account, focusPath, focusNonce, onNotify }: FileBr
                   )}
                   Open
                 </button>
+                {isTDrive && (
+                  <button
+                    type="button"
+                    className="icon-btn subtle"
+                    onClick={() => void removeEntry(entry)}
+                    disabled={busyPath === entry.path}
+                    title="Delete this file from T-Drive"
+                    aria-label={`Delete ${entry.name}`}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
               </span>
             </div>
           ),

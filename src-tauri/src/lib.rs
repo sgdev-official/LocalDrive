@@ -6,6 +6,7 @@ mod mounts;
 mod oauth;
 mod store;
 mod tdrive;
+mod webdav;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -20,6 +21,8 @@ pub struct AppState {
     pub store_path: PathBuf,
     pub store: Mutex<store::Store>,
     pub oauth: Mutex<Option<Arc<AtomicBool>>>,
+    /// Running WebDAV bridges for T-Drive mounts, keyed by account id.
+    pub bridges: Mutex<std::collections::HashMap<String, webdav::Bridge>>,
 }
 
 impl AppState {
@@ -42,6 +45,7 @@ impl AppState {
             store_path,
             store: Mutex::new(store),
             oauth: Mutex::new(None),
+            bridges: Mutex::new(std::collections::HashMap::new()),
         })
     }
 }
@@ -52,6 +56,7 @@ pub fn run() {
         .setup(|app| {
             let state = AppState::new(app.handle()).map_err(|error| error.to_string())?;
             app.manage(state);
+            commands::restore_bridges(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -65,6 +70,8 @@ pub fn run() {
             commands::add_tdrive,
             commands::create_folder,
             commands::rebuild_tdrive,
+            commands::delete_tdrive,
+            commands::prune_tdrive,
             commands::open_terabox_login,
             commands::connect_terabox,
             commands::close_terabox_login,

@@ -22,6 +22,9 @@ export const api = {
     invoke<Status>("add_tdrive", { botToken, chatId, label }),
   createFolder: (id: string, path: string) => invoke<void>("create_folder", { id, path }),
   rebuildTDrive: (id: string) => invoke<number>("rebuild_tdrive", { id }),
+  deleteTDrive: (id: string, path: string) => invoke<void>("delete_tdrive", { id, path }),
+  pruneTDrive: (id: string) =>
+    invoke<{ checked: number; removed: number }>("prune_tdrive", { id }),
   addS3: (
     provider: string,
     accessKey: string,

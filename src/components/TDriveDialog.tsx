@@ -50,7 +50,7 @@ export function TDriveDialog({ open, defaultLabel, onClose, onDone }: TDriveDial
         <p className="dialog-lead">
           T-Drive keeps your files in a Telegram chat. Every file is split into chunks and encrypted
           on this PC before upload, so Telegram only sees ciphertext. Browse, upload, download and
-          search stay inside this dashboard.
+          search in the dashboard, or mount it as a drive letter.
         </p>
 
         <label className="field">

@@ -370,14 +370,10 @@ export default function App() {
                   </div>
 
                   <div className="drive-actions">
-                    {active.provider === "mediafire" || active.provider === "tdrive" ? (
+                    {active.provider === "mediafire" ? (
                       <span
                         className="mount-note"
-                        title={
-                          active.provider === "tdrive"
-                            ? "T-Drive keeps encrypted chunks in Telegram, so it stays inside the dashboard."
-                            : "MediaFire has no WebDAV access, so it stays inside the dashboard."
-                        }
+                        title="MediaFire has no WebDAV access, so it stays inside the dashboard."
                       >
                         Dashboard only — no drive letter
                       </span>

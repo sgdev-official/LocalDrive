@@ -6,8 +6,9 @@
 //! never needs to sit in RAM. The same records are uploaded as a pinned
 //! manifest document, which lets a lost local index be rebuilt from Telegram.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -24,7 +25,7 @@ const API: &str = "https://api.telegram.org";
 const CHUNK: usize = 256 * 1024;
 const FORMAT: u8 = 1;
 const NONCE: usize = 24;
-const USER_AGENT: &str = "LocalDrive/0.5";
+const USER_AGENT: &str = "LocalDrive/0.6";
 
 pub const FLAG_KEEP: u16 = 0x0001;
 pub const FLAG_ENCRYPTED: u16 = 0x0002;
@@ -82,6 +83,7 @@ fn db(error: rusqlite::Error) -> AppError {
 
 pub struct Index {
     conn: Connection,
+    path: PathBuf,
 }
 
 impl Index {
@@ -95,6 +97,7 @@ impl Index {
              PRAGMA synchronous=NORMAL;
              PRAGMA cache_size=-2000;
              PRAGMA temp_store=FILE;
+             PRAGMA busy_timeout=5000;
              CREATE TABLE IF NOT EXISTS files(
                 path TEXT PRIMARY KEY,
                 flags INTEGER NOT NULL,
@@ -116,7 +119,40 @@ impl Index {
              );",
         )
         .map_err(db)?;
-        Ok(Index { conn })
+        Ok(Index {
+            conn,
+            path: path.to_path_buf(),
+        })
+    }
+
+    pub fn temp_manifest(&self) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        self.path
+            .with_extension(format!("{}-{nanos}.manifest", std::process::id()))
+    }
+
+    pub fn remove(&self, path: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM chunks WHERE path = ?1", params![path])
+            .map_err(db)?;
+        self.conn
+            .execute("DELETE FROM files WHERE path = ?1", params![path])
+            .map_err(db)?;
+        Ok(())
+    }
+
+    pub fn paths(&self) -> Result<Vec<String>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT path FROM files ORDER BY path")
+            .map_err(db)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(db)?;
+        collect(rows)
     }
 
     pub fn insert(&self, record: &Record) -> Result<()> {
@@ -205,6 +241,58 @@ impl Index {
             })
             .map_err(db)?;
         collect(rows)
+    }
+
+    /// One folder level below `base`, with `*.keep` markers shown as folders.
+    pub fn children(&self, base: &str) -> Result<Vec<Record>> {
+        let prefix = if base.is_empty() {
+            String::new()
+        } else {
+            format!("{base}/")
+        };
+        let base_name = file_name(base);
+        let mut folders: BTreeMap<String, Record> = BTreeMap::new();
+        let mut files = Vec::new();
+
+        for record in self.under(base)? {
+            let Some(rest) = record.path.strip_prefix(&prefix) else {
+                continue;
+            };
+            if rest.is_empty() {
+                continue;
+            }
+            if let Some((head, _)) = rest.split_once('/') {
+                let path = format!("{prefix}{head}");
+                folders.entry(head.to_string()).or_insert(Record {
+                    path,
+                    flags: FLAG_KEEP,
+                    size: 0,
+                    mtime: record.mtime,
+                    chunks: Vec::new(),
+                });
+                continue;
+            }
+            if record.flags & FLAG_KEEP != 0 {
+                let stem = rest.strip_suffix(".keep").unwrap_or(rest);
+                if stem == base_name {
+                    continue;
+                }
+                let path = format!("{prefix}{stem}");
+                folders.entry(stem.to_string()).or_insert(Record {
+                    path,
+                    flags: FLAG_KEEP,
+                    size: 0,
+                    mtime: record.mtime,
+                    chunks: Vec::new(),
+                });
+                continue;
+            }
+            files.push(record);
+        }
+
+        let mut entries: Vec<Record> = folders.into_values().collect();
+        entries.extend(files);
+        Ok(entries)
     }
 
     pub fn search(&self, text: &str, limit: usize) -> Result<Vec<Record>> {
@@ -605,6 +693,15 @@ impl Client {
             .ok_or_else(|| AppError::from("Telegram could not locate that uploaded chunk."))
     }
 
+    /// True when Telegram still holds the file, false when its message was deleted.
+    pub fn file_available(&self, file_id: &str) -> Result<bool> {
+        match self.get_file(file_id) {
+            Ok(_) => Ok(true),
+            Err(error) if is_missing(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn download_to(&self, file_path: &str, destination: &Path) -> Result<()> {
         let url = format!("{API}/file/bot{}/{}", self.token, file_path);
         let response = self
@@ -699,7 +796,14 @@ fn telegram_failure(root: &Value) -> AppError {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_ascii_lowercase();
-    let message = if description.contains("chat not found") {
+    let message = if description.contains("message not found")
+        || description.contains("wrong file identifier")
+        || description.contains("invalid file_id")
+        || description.contains("file is not available")
+        || description.contains("message to delete not found")
+    {
+        "That Telegram file is no longer available."
+    } else if description.contains("chat not found") {
         "Telegram could not find that chat. Start a chat with the bot first."
     } else if description.contains("unauthorized") {
         "Telegram rejected the bot token."
@@ -715,10 +819,68 @@ fn telegram_failure(root: &Value) -> AppError {
     AppError::from(message)
 }
 
+fn is_missing(error: &AppError) -> bool {
+    error.0.contains("no longer available")
+}
+
 // ---------------------------------------------------------------- transfer
 
 pub fn join(base: &str, name: &str) -> String {
     normalize_path(&format!("{base}/{name}"))
+}
+
+/// Deletes a file's Telegram chunks and its index row.
+pub fn delete_file(index: &Index, client: &Client, path: &str) -> Result<()> {
+    let record = index
+        .get(path)?
+        .ok_or_else(|| AppError::from("That file no longer exists in T-Drive."))?;
+    if record.flags & FLAG_KEEP != 0 {
+        return Err(AppError::from("That is a folder, not a file."));
+    }
+    for chunk in &record.chunks {
+        client.delete_message(chunk.message_id);
+    }
+    index.remove(path)
+}
+
+/// Deletes every file and empty-folder marker below `path`.
+pub fn delete_folder(index: &Index, client: &Client, path: &str) -> Result<usize> {
+    let records = index.under(path)?;
+    let mut removed = 0;
+    for record in records {
+        for chunk in &record.chunks {
+            client.delete_message(chunk.message_id);
+        }
+        index.remove(&record.path)?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+/// Removes index rows whose Telegram chunks were deleted by hand. Returns
+/// `(checked, removed)`. It samples the first and last chunk of each file, so a
+/// folder with many files stays quick.
+pub fn prune_missing(index: &Index, client: &Client) -> Result<(usize, usize)> {
+    let paths = index.paths()?;
+    let mut checked = 0;
+    let mut removed = 0;
+    for path in paths {
+        let Some(record) = index.get(&path)? else {
+            continue;
+        };
+        if record.flags & FLAG_KEEP != 0 || record.chunks.is_empty() {
+            continue;
+        }
+        checked += 1;
+        let last = record.chunks.len() - 1;
+        let dead = !client.file_available(&record.chunks[0].file_id)?
+            || (last != 0 && !client.file_available(&record.chunks[last].file_id)?);
+        if dead {
+            index.remove(&path)?;
+            removed += 1;
+        }
+    }
+    Ok((checked, removed))
 }
 
 /// Encrypts and uploads one local file, then records it in the index.
@@ -731,16 +893,39 @@ pub fn upload(index: &Index, client: &Client, key: &XChaCha20Poly1305, folder: &
     if path.is_empty() {
         return Err(AppError::from("That file name is not valid."));
     }
-    if index.get(&path)?.is_some() {
-        return Err(AppError::from("A file with that name already exists in this folder."));
-    }
-
     let meta = std::fs::metadata(source)?;
     if !meta.is_file() {
         return Err(AppError::from("Only files can be uploaded to T-Drive."));
     }
-
     let mut source_file = std::fs::File::open(source)?;
+    upload_stream(
+        index,
+        client,
+        key,
+        &path,
+        &mut source_file,
+        meta.len(),
+        meta.modified().map(epoch).unwrap_or(0),
+        false,
+    )
+}
+
+/// Shared upload core for the dashboard and the WebDAV mount.
+pub fn upload_stream(
+    index: &Index,
+    client: &Client,
+    key: &XChaCha20Poly1305,
+    path: &str,
+    reader: &mut dyn Read,
+    size: u64,
+    mtime: u64,
+    replace: bool,
+) -> Result<Record> {
+    let old = index.get(path)?;
+    if old.is_some() && !replace {
+        return Err(AppError::from("A file with that name already exists in this folder."));
+    }
+
     let mut chunks = Vec::new();
     let mut sent: Vec<u32> = Vec::new();
     let mut index_no = 0u32;
@@ -750,7 +935,7 @@ pub fn upload(index: &Index, client: &Client, key: &XChaCha20Poly1305, folder: &
         loop {
             let mut filled = 0;
             while filled < CHUNK {
-                match source_file.read(&mut buffer[filled..])? {
+                match reader.read(&mut buffer[filled..])? {
                     0 => break,
                     read => filled += read,
                 }
@@ -758,8 +943,8 @@ pub fn upload(index: &Index, client: &Client, key: &XChaCha20Poly1305, folder: &
             if filled == 0 {
                 break;
             }
-            let (sealed, nonce) = encrypt(key, &path, &buffer[..filled])?;
-            let document = format!("{}-{index_no}.bin", file_name(&path));
+            let (sealed, nonce) = encrypt(key, path, &buffer[..filled])?;
+            let document = format!("{}-{index_no}.bin", file_name(path));
             let (message_id, file_id) = client.send_document(&document, &sealed)?;
             sent.push(message_id);
             chunks.push(Chunk {
@@ -779,11 +964,17 @@ pub fn upload(index: &Index, client: &Client, key: &XChaCha20Poly1305, folder: &
         return Err(error);
     }
 
+    if let Some(old) = old {
+        for chunk in &old.chunks {
+            client.delete_message(chunk.message_id);
+        }
+    }
+
     let record = Record {
-        path,
+        path: path.to_string(),
         flags: FLAG_ENCRYPTED,
-        size: meta.len(),
-        mtime: meta.modified().map(epoch).unwrap_or(0),
+        size,
+        mtime,
         chunks,
     };
     index.insert(&record)?;
@@ -810,7 +1001,17 @@ pub fn download(
     let result = (|| -> Result<()> {
         let mut file = std::fs::File::create(&temporary)?;
         for chunk in &record.chunks {
-            let remote = client.get_file(&chunk.file_id)?;
+            let remote = match client.get_file(&chunk.file_id) {
+                Ok(remote) => remote,
+                Err(error) if is_missing(&error) => {
+                    index.remove(&record.path)?;
+                    let _ = sync_manifest(index, client);
+                    return Err(AppError::from(
+                        "That file was removed in Telegram, so it was removed from the T-Drive index.",
+                    ));
+                }
+                Err(error) => return Err(error),
+            };
             let sealed = client.download_bytes(&remote)?;
             let plain = decrypt(key, &record.path, &chunk.nonce, &sealed)?;
             file.write_all(&plain)?;
@@ -828,13 +1029,14 @@ pub fn download(
     Ok(())
 }
 
-pub fn sync_manifest(index: &Index, client: &Client, work: &Path) -> Result<()> {
-    index.write_manifest(work)?;
+pub fn sync_manifest(index: &Index, client: &Client) -> Result<()> {
+    let work = index.temp_manifest();
+    index.write_manifest(&work)?;
     let previous = index
         .meta("manifest_message_id")?
         .and_then(|value| value.parse::<u32>().ok());
-    let result = client.send_document_file("tdrive-index.bin", work);
-    let _ = std::fs::remove_file(work);
+    let result = client.send_document_file("tdrive-index.bin", &work);
+    let _ = std::fs::remove_file(&work);
     let (message_id, file_id) = result?;
     index.set_meta("manifest_message_id", &message_id.to_string())?;
     index.set_meta("manifest_file_id", &file_id)?;
@@ -847,13 +1049,16 @@ pub fn sync_manifest(index: &Index, client: &Client, work: &Path) -> Result<()> 
     Ok(())
 }
 
-pub fn rebuild(index: &Index, client: &Client, work: &Path) -> Result<usize> {
-    let file_id = client.pinned_file_id()?;
-    let remote = client.get_file(&file_id)?;
-    client.download_to(&remote, work)?;
-    let count = index.read_manifest(work);
-    let _ = std::fs::remove_file(work);
-    count
+pub fn rebuild(index: &Index, client: &Client) -> Result<usize> {
+    let work = index.temp_manifest();
+    let result = (|| -> Result<usize> {
+        let file_id = client.pinned_file_id()?;
+        let remote = client.get_file(&file_id)?;
+        client.download_to(&remote, &work)?;
+        index.read_manifest(&work)
+    })();
+    let _ = std::fs::remove_file(&work);
+    result
 }
 
 #[cfg(test)]
@@ -938,6 +1143,32 @@ mod tests {
         assert_eq!(index.under("aloo").unwrap().len(), 2);
         assert_eq!(index.search("keep", 10).unwrap().len(), 0);
         assert_eq!(index.search("data", 10).unwrap()[0].path, "aloo/potol/data.bin");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn folder_children_show_markers_as_folders() {
+        let path = temp("children.sqlite");
+        let index = Index::open(&path).unwrap();
+        index.insert(&sample()).unwrap();
+        index
+            .insert(&Record {
+                path: "empty/empty.keep".into(),
+                flags: FLAG_KEEP,
+                size: 0,
+                mtime: 0,
+                chunks: Vec::new(),
+            })
+            .unwrap();
+
+        let root = index.children("").unwrap();
+        assert!(root.iter().any(|record| record.path == "aloo" && record.flags & FLAG_KEEP != 0));
+        assert!(root.iter().any(|record| record.path == "empty" && record.flags & FLAG_KEEP != 0));
+        assert!(!root.iter().any(|record| record.path.ends_with(".keep")));
+
+        let inside = index.children("empty").unwrap();
+        assert!(inside.is_empty());
+        assert_eq!(index.children("aloo").unwrap()[0].path, "aloo/potol");
         let _ = std::fs::remove_file(&path);
     }
 

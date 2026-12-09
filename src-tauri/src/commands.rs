@@ -15,6 +15,7 @@ use crate::mounts;
 use crate::oauth;
 use crate::store::{Account, MountRecord};
 use crate::tdrive;
+use crate::webdav;
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -627,13 +628,27 @@ fn tdrive_client(account: &Account) -> Result<tdrive::Client> {
     tdrive::Client::new(config)
 }
 
+/// Best-effort manifest refresh after a mount closes, so the writes rclone
+/// flushed last are in the pinned copy.
+fn flush_tdrive_manifest(state: &crate::AppState, id: &str) {
+    let Ok(account) = account_of(state, id) else {
+        return;
+    };
+    if account.provider != "tdrive" {
+        return;
+    }
+    let Ok(index) = tdrive::Index::open(&tdrive_index_path(state, id)) else {
+        return;
+    };
+    let Ok(client) = tdrive_client(&account) else {
+        return;
+    };
+    let _ = tdrive::sync_manifest(&index, &client);
+}
+
 /// T-Drive keeps every stored path lower-case.
 fn tdrive_path(input: &str) -> Result<String> {
     Ok(clean_remote_path(input)?.to_lowercase())
-}
-
-fn tdrive_work(index_path: &Path) -> PathBuf {
-    index_path.with_extension(format!("{}.tmp", now()))
 }
 
 #[tauri::command]
@@ -678,11 +693,10 @@ fn add_tdrive_inner(
     let name = next_local_name(&state, "tdrive");
     let index_path = tdrive_index_path(&state, &name);
     let index = tdrive::Index::open(&index_path)?;
-    let work = tdrive_work(&index_path);
 
     // A chat that already holds a manifest is restored before it is re-pinned.
-    let _ = tdrive::rebuild(&index, &client, &work);
-    tdrive::sync_manifest(&index, &client, &work)?;
+    let _ = tdrive::rebuild(&index, &client);
+    tdrive::sync_manifest(&index, &client)?;
 
     let label = clean_label(&label, fallback_label("tdrive", &name));
     {
@@ -738,7 +752,7 @@ fn create_folder_inner(app: &AppHandle, id: String, path: String) -> Result<()> 
     })?;
 
     let client = tdrive_client(&account)?;
-    tdrive::sync_manifest(&index, &client, &tdrive_work(&index_path))
+    tdrive::sync_manifest(&index, &client)
 }
 
 #[tauri::command]
@@ -756,7 +770,80 @@ fn rebuild_tdrive_inner(app: &AppHandle, id: String) -> Result<usize> {
     let index_path = tdrive_index_path(&state, &id);
     let index = tdrive::Index::open(&index_path)?;
     let client = tdrive_client(&account)?;
-    tdrive::rebuild(&index, &client, &tdrive_work(&index_path))
+    let count = tdrive::rebuild(&index, &client)?;
+    // The manifest can list chunks that were deleted by hand; rebuilding is
+    // the repair action, so drop those rows while we are here.
+    let (_, removed) = tdrive::prune_missing(&index, &client)?;
+    if removed > 0 {
+        tdrive::sync_manifest(&index, &client)?;
+    }
+    Ok(count)
+}
+
+#[tauri::command]
+pub async fn delete_tdrive(app: AppHandle, id: String, path: String) -> Result<()> {
+    let worker = app.clone();
+    offload(move || delete_tdrive_inner(&worker, id, path)).await
+}
+
+fn delete_tdrive_inner(app: &AppHandle, id: String, path: String) -> Result<()> {
+    let state = app.state::<crate::AppState>();
+    let account = account_of(&state, &id)?;
+    if account.provider != "tdrive" {
+        return Err(AppError::from("That account is not a T-Drive."));
+    }
+    let path = tdrive_path(&path)?;
+    if path.is_empty() {
+        return Err(AppError::from("Choose a file or folder to delete."));
+    }
+
+    let index_path = tdrive_index_path(&state, &id);
+    let index = tdrive::Index::open(&index_path)?;
+    let client = tdrive_client(&account)?;
+
+    match index.get(&path)? {
+        Some(record) if record.flags & tdrive::FLAG_KEEP == 0 => {
+            tdrive::delete_file(&index, &client, &path)?;
+        }
+        _ => {
+            let removed = tdrive::delete_folder(&index, &client, &path)?;
+            if removed == 0 {
+                return Err(AppError::from(
+                    "That file or folder no longer exists in T-Drive.",
+                ));
+            }
+        }
+    }
+    tdrive::sync_manifest(&index, &client)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneSummary {
+    checked: usize,
+    removed: usize,
+}
+
+#[tauri::command]
+pub async fn prune_tdrive(app: AppHandle, id: String) -> Result<PruneSummary> {
+    let worker = app.clone();
+    offload(move || prune_tdrive_inner(&worker, id)).await
+}
+
+fn prune_tdrive_inner(app: &AppHandle, id: String) -> Result<PruneSummary> {
+    let state = app.state::<crate::AppState>();
+    let account = account_of(&state, &id)?;
+    if account.provider != "tdrive" {
+        return Err(AppError::from("That account is not a T-Drive."));
+    }
+    let index_path = tdrive_index_path(&state, &id);
+    let index = tdrive::Index::open(&index_path)?;
+    let client = tdrive_client(&account)?;
+    let (checked, removed) = tdrive::prune_missing(&index, &client)?;
+    if removed > 0 {
+        tdrive::sync_manifest(&index, &client)?;
+    }
+    Ok(PruneSummary { checked, removed })
 }
 
 fn next_local_name(state: &crate::AppState, prefix: &str) -> String {
@@ -1434,7 +1521,7 @@ fn upload_tdrive(
     }
 
     if summary.uploaded > 0 {
-        tdrive::sync_manifest(&index, &client, &tdrive_work(&index_path))?;
+        tdrive::sync_manifest(&index, &client)?;
     }
     if summary.uploaded == 0 && !summary.failed.is_empty() {
         return Err(AppError(format!(
@@ -1652,15 +1739,10 @@ pub async fn mount_account(app: AppHandle, id: String, drive: String) -> Result<
 
 fn mount_inner(app: &AppHandle, id: String, drive: String) -> Result<Status> {
     let state = app.state::<crate::AppState>();
-    let provider = account_of(&state, &id)?.provider;
-    if provider == "mediafire" {
+    let account = account_of(&state, &id)?;
+    if account.provider == "mediafire" {
         return Err(AppError::from(
             "MediaFire works inside the dashboard. It has no WebDAV access, so it cannot become a drive letter.",
-        ));
-    }
-    if provider == "tdrive" {
-        return Err(AppError::from(
-            "T-Drive stores encrypted chunks in Telegram, so it stays inside the dashboard instead of a drive letter.",
         ));
     }
     let engine_path = require_engine(&state)?;
@@ -1668,11 +1750,6 @@ fn mount_inner(app: &AppHandle, id: String, drive: String) -> Result<Status> {
 
     let (label, cache_dir, already_mounted) = {
         let store = lock(&state.store);
-        let account = store
-            .accounts
-            .iter()
-            .find(|account| account.id == id)
-            .ok_or_else(|| AppError::from("That account no longer exists."))?;
         let already_mounted = store.mounts.iter().any(|record| record.remote == id);
         if store.mounts.iter().any(|record| record.drive == drive) {
             return Err(AppError::from("That drive letter is already used by another mount."));
@@ -1682,7 +1759,11 @@ fn mount_inner(app: &AppHandle, id: String, drive: String) -> Result<Status> {
             .parent()
             .map(|parent| parent.join("cache"))
             .unwrap_or_else(|| PathBuf::from("cache"));
-        (account.label.clone(), cache_root.join(&id), already_mounted)
+        (
+            account.label.clone(),
+            cache_root.join(&id),
+            already_mounted,
+        )
     };
 
     if already_mounted {
@@ -1693,10 +1774,12 @@ fn mount_inner(app: &AppHandle, id: String, drive: String) -> Result<Status> {
         return Err(AppError::from("That drive letter is already in use. Pick another."));
     }
 
+    let is_tdrive = account.provider == "tdrive";
     let mut record = MountRecord {
         remote: id.clone(),
         drive: drive.clone(),
         port: mounts::free_port(),
+        bridge_port: if is_tdrive { mounts::free_port() } else { 0 },
         user: "localdrive".into(),
         pass: mounts::random_secret(),
         pid: 0,
@@ -1704,7 +1787,35 @@ fn mount_inner(app: &AppHandle, id: String, drive: String) -> Result<Status> {
         cache_dir: cache_dir.to_string_lossy().to_string(),
     };
 
-    mounts::start(&engine_path, &state.config, &mut record, &label)?;
+    // T-Drive is served over loopback WebDAV, then mounted like any remote.
+    let mut bridge = None;
+    let remote = if let Some(config) = account.tdrive.clone() {
+        if !is_tdrive {
+            return Err(AppError::from("That account has no T-Drive settings."));
+        }
+        let started = webdav::start(webdav::Setup {
+            port: record.bridge_port,
+            user: record.user.clone(),
+            pass: record.pass.clone(),
+            index_path: tdrive_index_path(&state, &id),
+            cache_dir: PathBuf::from(&record.cache_dir),
+            config,
+        })?;
+        let spec = format!(
+            ":webdav,url='http://127.0.0.1:{}',user={},pass={},vendor=other:",
+            record.bridge_port, record.user, record.pass
+        );
+        bridge = Some(started);
+        spec
+    } else {
+        format!("{id}:")
+    };
+
+    mounts::start(&engine_path, &state.config, &mut record, &label, &remote)?;
+
+    if let Some(bridge) = bridge {
+        lock(&state.bridges).insert(id.clone(), bridge);
+    }
 
     {
         let mut store = lock(&state.store);
@@ -1712,6 +1823,49 @@ fn mount_inner(app: &AppHandle, id: String, drive: String) -> Result<Status> {
         store.save(&state.store_path)?;
     }
     status_inner(app)
+}
+
+/// Restarts loopback WebDAV bridges for T-Drive mounts left running when the
+/// app last closed. rclone survives, so the drive heals on the next launch.
+pub fn restore_bridges(app: &AppHandle) {
+    let state = app.state::<crate::AppState>();
+    let pending: Vec<(String, u16, String, String, String)> = {
+        let store = lock(&state.store);
+        store
+            .mounts
+            .iter()
+            .filter(|record| record.bridge_port > 0)
+            .map(|record| {
+                (
+                    record.remote.clone(),
+                    record.bridge_port,
+                    record.user.clone(),
+                    record.pass.clone(),
+                    record.cache_dir.clone(),
+                )
+            })
+            .collect()
+    };
+
+    for (id, port, user, pass, cache_dir) in pending {
+        let Ok(account) = account_of(&state, &id) else {
+            continue;
+        };
+        let Some(config) = account.tdrive else {
+            continue;
+        };
+        let setup = webdav::Setup {
+            port,
+            user,
+            pass,
+            index_path: tdrive_index_path(&state, &id),
+            cache_dir: PathBuf::from(cache_dir),
+            config,
+        };
+        if let Ok(bridge) = webdav::start(setup) {
+            lock(&state.bridges).insert(id, bridge);
+        }
+    }
 }
 
 #[tauri::command]
@@ -1733,6 +1887,12 @@ fn unmount_inner(app: &AppHandle, id: String) -> Result<Status> {
 
     if let Some(record) = record {
         mounts::unmount(&record)?;
+        if record.bridge_port > 0 {
+            flush_tdrive_manifest(&state, &id);
+        }
+        if let Some(mut bridge) = lock(&state.bridges).remove(&id) {
+            bridge.stop();
+        }
         let mut store = lock(&state.store);
         store.mounts.retain(|entry| entry.remote != id);
         store.save(&state.store_path)?;

@@ -2,19 +2,20 @@
 
 Mount Google Drive, Dropbox, OneDrive, Box, pCloud, Yandex Disk, MEGA, TeraBox, MediaFire, T-Drive,
 any S3/R2 bucket, and Backblaze B2 as normal Windows drives — or use them from a clean dashboard
-without mounting anything. MediaFire and T-Drive are dashboard-first; neither can become a drive
-letter.
+without mounting anything. MediaFire is dashboard-first; T-Drive mounts through a small local
+WebDAV bridge.
 
 LocalDrive is a Tauri app: a Rust backend, a React interface, and a bundled [rclone](https://rclone.org/)
 engine. Drives run as detached rclone processes, so they stay mounted after you close the window.
 
 > **Status:** early build, Windows 10/11 x64. Ten providers are wired through rclone; MediaFire and
-> T-Drive talk to their own APIs directly because rclone has no backend for either.
+> T-Drive talk to their own APIs directly because rclone has no backend for either. T-Drive mounts
+> are served to rclone by a loopback WebDAV bridge inside the app.
 
 ## What it does
 
-- Mounts any number of accounts from twelve connectors, each on its own drive letter (MediaFire and
-  T-Drive are dashboard-only).
+- Mounts any number of accounts from twelve connectors, each on its own drive letter (MediaFire stays
+  dashboard-only).
 - A dashboard that browses every account inside the app, even when nothing is mounted: folders,
   file sizes, dates, downloads, and uploads into the folder you are viewing.
 - Searches file names across every connected account at once — including TeraBox, which has no
@@ -64,7 +65,7 @@ Verify a downloaded installer:
 
 ```powershell
 Get-Content .\sha256.txt
-Get-FileHash .\LocalDrive_0.5.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\LocalDrive_0.6.0_x64-setup.exe -Algorithm SHA256
 ```
 
 The two hashes must match.
@@ -139,9 +140,13 @@ the bot pins a manifest there, which is what lets the app rebuild a lost local i
 - Paths are stored in lower case. Empty folders are represented by `folder.keep` markers, which the
   dashboard hides and shows as folders.
 - The file index is SQLite with WAL and a 2 MB page cache, so a large drive never has to fit in RAM.
-- **New folder** and **Rebuild index** (the circular arrow) appear for T-Drive accounts. Rebuild
-  downloads the pinned manifest from Telegram and repopulates the local index.
-- T-Drive has no WebDAV, so it stays inside the dashboard and cannot become a drive letter.
+- **New folder**, **Rebuild index** (the circular arrow) and the per-row delete button appear for
+  T-Drive accounts. Rebuild downloads the pinned manifest from Telegram and repopulates the local
+  index; delete removes the file's chunks from the chat, not just the local row.
+- Deleting messages by hand in Telegram is fine: use the wrench button to prune ghost entries, or
+  just open/download the file — the app drops records whose chunks are gone.
+- T-Drive mounts through a loopback WebDAV bridge that rclone talks to. The bridge runs while the
+  app is open; reopening the app restarts it on the same port so an existing mount keeps working.
 
 The encryption key lives in `state.json`. Back it up with that file: without the key, chunks already
 in Telegram cannot be decrypted, even though the index itself can be rebuilt.
@@ -205,10 +210,10 @@ React UI  ──invoke──▶  Rust (Tauri)  ──spawns──▶  rclone mou
   connect the account again. Uploads use MediaFire's single-request API, which is safest for ordinary
   cloud files rather than multi-gigabyte uploads. Search results return only the file name (MediaFire
   does not include the folder path), so opening a result starts at the account root.
-- **T-Drive:** dashboard-only, and every chunk is a separate Telegram message, so a large file creates
-  many messages and uploads are limited by Telegram's rate limits. Bot downloads are capped by
-  Telegram's 20 MB per-file limit; T-Drive chunks stay well below it. Keep `state.json` safe: it holds
-  the only copy of the encryption key.
+- **T-Drive:** mounts need the app open, because the WebDAV bridge runs inside it. Every chunk is a
+  separate Telegram message, so a large file creates many messages and uploads are limited by
+  Telegram's rate limits. Bot downloads are capped by Telegram's 20 MB per-file limit; T-Drive
+  chunks stay well below it.
 - **Windows only.** The mount layer is WinFsp.
 
 ## Credits
