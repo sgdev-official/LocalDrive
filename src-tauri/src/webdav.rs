@@ -859,6 +859,66 @@ mod tests {
     fn http_dates_use_the_unix_epoch() {
         assert_eq!(http_date(86_400), "Fri, 02 Jan 1970 00:00:00 GMT");
     }
+
+    #[test]
+    fn propfind_requires_auth_and_answers_the_root() {
+        let dir = std::env::temp_dir().join(format!(
+            "localdrive-webdav-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let index_path = dir.join("index.sqlite");
+        drop(tdrive::Index::open(&index_path).unwrap());
+
+        let setup = Setup {
+            port: crate::mounts::free_port(),
+            user: "u".into(),
+            pass: "p".into(),
+            index_path,
+            cache_dir: dir.clone(),
+            config: tdrive::Config {
+                bot_token: "1:x".into(),
+                chat_id: "1".into(),
+                key: tdrive::new_key(),
+            },
+        };
+        let port = setup.port;
+        let mut bridge = start(setup).unwrap();
+
+        let unauth = request(port, None, "PROPFIND /", "Depth: 0\r\n");
+        assert!(unauth.starts_with("HTTP/1.1 401"));
+
+        let auth = "Basic dTpw";
+        let root = request(
+            port,
+            Some(auth),
+            "PROPFIND /",
+            "Depth: 1\r\nContent-Length: 0\r\n",
+        );
+        assert!(root.starts_with("HTTP/1.1 207"), "{root}");
+        assert!(root.contains("<D:multistatus"));
+        assert!(root.contains("<D:href>/</D:href>"));
+
+        let no_length = request(port, Some(auth), "PUT /x.bin", "");
+        assert!(no_length.starts_with("HTTP/1.1 411"));
+
+        bridge.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn request(port: u16, auth: Option<&str>, line: &str, extra: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let auth = auth
+            .map(|value| format!("Authorization: {value}\r\n"))
+            .unwrap_or_default();
+        let text = format!(
+            "{line} HTTP/1.1\r\nHost: 127.0.0.1\r\n{extra}{auth}Connection: close\r\n\r\n"
+        );
+        stream.write_all(text.as_bytes()).unwrap();
+        let mut out = String::new();
+        stream.read_to_string(&mut out).unwrap();
+        out
+    }
 }
 
 
