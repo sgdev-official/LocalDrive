@@ -58,6 +58,24 @@ pub fn random_secret() -> String {
     format!("{nanos:016x}{:08x}", std::process::id())
 }
 
+/// rclone parses a connection-string `pass` the same way as a config file, so
+/// the bridge secret has to be obscured with rclone's own algorithm first.
+pub fn obscure(engine: &Path, secret: &str) -> Result<String> {
+    let output = crate::engine::base_command(engine)
+        .arg("obscure")
+        .arg(secret)
+        .output()
+        .map_err(|_| AppError::from("Could not prepare the mount password."))?;
+    if !output.status.success() {
+        return Err(AppError::from("Could not prepare the mount password."));
+    }
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if value.is_empty() {
+        return Err(AppError::from("Could not prepare the mount password."));
+    }
+    Ok(value)
+}
+
 fn rc(record: &MountRecord, path: &str, body: &str, timeout: Duration) -> Option<String> {
     let address = format!("127.0.0.1:{}", record.port);
     let socket = address.parse().ok()?;

@@ -65,7 +65,7 @@ Verify a downloaded installer:
 
 ```powershell
 Get-Content .\sha256.txt
-Get-FileHash .\LocalDrive_0.6.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\LocalDrive_0.6.1_x64-setup.exe -Algorithm SHA256
 ```
 
 The two hashes must match.

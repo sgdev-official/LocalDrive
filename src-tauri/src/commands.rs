@@ -1803,8 +1803,30 @@ fn mount_inner(app: &AppHandle, id: String, drive: String) -> Result<Status> {
         })?;
         let spec = format!(
             ":webdav,url='http://127.0.0.1:{}',user={},pass={},vendor=other:",
-            record.bridge_port, record.user, record.pass
+            record.bridge_port,
+            record.user,
+            mounts::obscure(&engine_path, &record.pass)?
         );
+        // rclone creates the drive letter even when the bridge rejects it, so
+        // list the root once before calling the mount good.
+        let probe = engine::run(
+            &engine_path,
+            &state.config,
+            &[
+                "lsd".into(),
+                spec.clone(),
+                "--timeout".into(),
+                "15s".into(),
+                "--retries".into(),
+                "1".into(),
+            ],
+            Duration::from_secs(25),
+        )?;
+        if !probe.ok {
+            return Err(AppError::from(
+                "T-Drive's local bridge did not answer. Try mounting again.",
+            ));
+        }
         bridge = Some(started);
         spec
     } else {
@@ -1829,25 +1851,18 @@ fn mount_inner(app: &AppHandle, id: String, drive: String) -> Result<Status> {
 /// app last closed. rclone survives, so the drive heals on the next launch.
 pub fn restore_bridges(app: &AppHandle) {
     let state = app.state::<crate::AppState>();
-    let pending: Vec<(String, u16, String, String, String)> = {
+    let pending: Vec<MountRecord> = {
         let store = lock(&state.store);
         store
             .mounts
             .iter()
             .filter(|record| record.bridge_port > 0)
-            .map(|record| {
-                (
-                    record.remote.clone(),
-                    record.bridge_port,
-                    record.user.clone(),
-                    record.pass.clone(),
-                    record.cache_dir.clone(),
-                )
-            })
+            .cloned()
             .collect()
     };
 
-    for (id, port, user, pass, cache_dir) in pending {
+    for record in pending {
+        let id = record.remote.clone();
         let Ok(account) = account_of(&state, &id) else {
             continue;
         };
@@ -1855,16 +1870,23 @@ pub fn restore_bridges(app: &AppHandle) {
             continue;
         };
         let setup = webdav::Setup {
-            port,
-            user,
-            pass,
+            port: record.bridge_port,
+            user: record.user.clone(),
+            pass: record.pass.clone(),
             index_path: tdrive_index_path(&state, &id),
-            cache_dir: PathBuf::from(cache_dir),
+            cache_dir: PathBuf::from(&record.cache_dir),
             config,
         };
         if let Ok(bridge) = webdav::start(setup) {
             lock(&state.bridges).insert(id, bridge);
+            continue;
         }
+        // Re-binding failed, so the surviving rclone would sit on a drive
+        // letter that answers with I/O errors. Drop both so it can remount.
+        let _ = mounts::unmount(&record);
+        let mut store = lock(&state.store);
+        store.mounts.retain(|entry| entry.remote != id);
+        let _ = store.save(&state.store_path);
     }
 }
 
